@@ -227,6 +227,8 @@ def get_stats():
         total      = sum(s.duration_seconds for s in completed)
         today_secs = sum(s.duration_seconds for s in completed if s.started_at.date() == today)
         week_secs  = sum(s.duration_seconds for s in completed if s.started_at.date() >= week_start)
+        sessions_week   = len([s for s in completed if s.started_at.date() >= week_start])
+        avg_session_sec = round(total / len(completed)) if completed else 0
 
         active_elapsed = None
         active_paused  = False
@@ -246,6 +248,21 @@ def get_stats():
                 if d == check or d == check - timedelta(days=1):
                     streak += 1; check = d
                 else: break
+
+        # mejor racha histórica (distinta de la racha actual)
+        ordered_days = sorted(study_days)
+        best_streak, run, prev_day = 0, 0, None
+        for d in ordered_days:
+            run = run + 1 if prev_day and (d - prev_day).days == 1 else 1
+            best_streak = max(best_streak, run)
+            prev_day = d
+
+        # desglose por materia (top 5)
+        subj_map = defaultdict(int)
+        for s in completed:
+            subj_map[s.subject or 'Sin materia'] += s.duration_seconds
+        subjects = [{'subject': k, 'seconds': v}
+                    for k, v in sorted(subj_map.items(), key=lambda x: -x[1])][:5]
 
         # last 7 days
         day_map = defaultdict(int)
@@ -270,6 +287,10 @@ def get_stats():
             'active_elapsed': active_elapsed,
             'active_paused': active_paused,
             'streak': streak,
+            'best_streak': best_streak,
+            'sessions_this_week': sessions_week,
+            'avg_session_seconds': avg_session_sec,
+            'subjects': subjects,
             'history': history,
             'goal': goal,
             'badges': badges,
@@ -277,6 +298,40 @@ def get_stats():
 
     result.sort(key=lambda x: x['total_seconds'], reverse=True)
     return jsonify(result)
+
+# ── Activity (calendar heatmap + time-of-day) ─────────
+# Argentina no usa horario de verano desde 2009, así que un offset
+# fijo de -3 hs sobre el UTC guardado en started_at es suficiente.
+LOCAL_UTC_OFFSET_HOURS = -3
+
+def _bucket_for_hour(hour):
+    if 0 <= hour < 6:   return 'madrugada'
+    if 6 <= hour < 13:  return 'mañana'
+    if 13 <= hour < 20: return 'tarde'
+    return 'noche'
+
+@main.route('/activity/<int:user_id>')
+def get_activity(user_id):
+    user = User.query.get_or_404(user_id)
+    since = date.today() - timedelta(days=89)
+    completed = [s for s in user.sessions if s.ended_at and s.started_at.date() >= since]
+
+    day_map = defaultdict(int)
+    for s in completed:
+        day_map[str(s.started_at.date())] += s.duration_seconds
+
+    buckets = {'madrugada': 0, 'mañana': 0, 'tarde': 0, 'noche': 0}
+    for s in completed:
+        local_hour = (s.started_at.hour + LOCAL_UTC_OFFSET_HOURS) % 24
+        buckets[_bucket_for_hour(local_hour)] += s.duration_seconds
+
+    top_bucket = max(buckets, key=buckets.get) if any(buckets.values()) else None
+
+    return jsonify({
+        'days': dict(day_map),
+        'time_buckets': buckets,
+        'top_bucket': top_bucket
+    })
 
 @main.route('/health')
 def health():

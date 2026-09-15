@@ -92,6 +92,26 @@ td{padding:.65rem 1rem;border-top:1px solid var(--border);}
 .modal h3{font-size:1.05rem;font-weight:600;}
 .modal-footer{display:flex;gap:.5rem;justify-content:flex-end;}
 .winner{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:1rem 1.5rem;margin-bottom:1.5rem;text-align:center;font-size:1rem;font-weight:600;}
+.subj-cols{display:grid;grid-template-columns:1fr 1fr;gap:1.5rem;}
+@media(max-width:540px){.subj-cols{grid-template-columns:1fr;}}
+.subj-col-lbl{font-size:.78rem;color:var(--muted);margin-bottom:.6rem;font-weight:600;}
+.subj-row{display:flex;justify-content:space-between;font-size:.8rem;margin-bottom:.25rem;}
+.subj-row span:last-child{color:var(--muted);}
+.subj-bar-wrap{height:5px;background:var(--surface2);border-radius:999px;margin-bottom:.7rem;overflow:hidden;}
+.subj-bar-fill{height:100%;border-radius:999px;}
+.subj-empty{font-size:.8rem;color:var(--muted);}
+.heatmap-wrap{overflow-x:auto;padding-bottom:.25rem;}
+.heatmap{display:grid;grid-auto-flow:column;grid-template-rows:repeat(7,12px);gap:3px;width:max-content;}
+.hm-cell{width:12px;height:12px;border-radius:3px;background:var(--surface2);}
+.heatmap-legend{display:flex;align-items:center;gap:6px;font-size:.72rem;color:var(--muted);margin-top:.75rem;}
+.heatmap-legend .hm-cell{width:10px;height:10px;}
+.tod-bars{display:flex;flex-direction:column;gap:.6rem;}
+.tod-row{display:flex;align-items:center;gap:.75rem;}
+.tod-lbl{width:90px;font-size:.82rem;color:var(--muted);flex-shrink:0;}
+.tod-bar-wrap{flex:1;height:10px;background:var(--surface2);border-radius:999px;overflow:hidden;}
+.tod-bar-fill{height:100%;border-radius:999px;background:var(--teal);}
+.tod-val{width:56px;text-align:right;font-size:.78rem;color:var(--muted);flex-shrink:0;}
+.tod-insight{font-size:.88rem;margin-top:1rem;padding:.75rem 1rem;background:var(--tdim);border-radius:var(--rsm);}
 
 /* ── Estilos de Celebración (recuperados del código 1) ── */
 #celebration-overlay{
@@ -144,6 +164,7 @@ td{padding:.65rem 1rem;border-top:1px solid var(--border);}
     <div class="tab" onclick="switchTab('history')">📋 Historial</div>
     <div class="tab" onclick="switchTab('badges')">🏅 Logros</div>
     <div class="tab" onclick="switchTab('bets')">🎲 Apuestas</div>
+    <div class="tab" onclick="switchTab('activity')">🗓 Actividad</div>
   </div>
 
   <!-- TAB: HOME -->
@@ -192,8 +213,25 @@ td{padding:.65rem 1rem;border-top:1px solid var(--border);}
       <div style="position:relative;height:200px"><canvas id="chart"></canvas></div>
     </div>
 
+    <div class="slabel">Récords y promedios</div>
+    <div class="stats-grid" id="records-stats"></div>
+
     <div class="slabel">Total histórico</div>
     <div class="stats-grid" id="total-stats"></div>
+
+    <div class="chart-box">
+      <div class="slabel">Materias más estudiadas</div>
+      <div class="subj-cols">
+        <div>
+          <div class="subj-col-lbl" id="subj-me-lbl">Vos</div>
+          <div id="subj-me-list"></div>
+        </div>
+        <div>
+          <div class="subj-col-lbl" id="subj-rival-lbl">Rival</div>
+          <div id="subj-rival-list"></div>
+        </div>
+      </div>
+    </div>
   </div>
 
   <!-- TAB: HISTORY -->
@@ -222,6 +260,28 @@ td{padding:.65rem 1rem;border-top:1px solid var(--border);}
       <button class="btn btn-primary btn-sm" onclick="openBetModal()">+ Nueva apuesta</button>
     </div>
     <div id="bets-list"></div>
+  </div>
+
+  <!-- TAB: ACTIVITY -->
+  <div class="tab-panel" id="tab-activity">
+    <div class="chart-box">
+      <div class="slabel">Calendario de actividad (últimos 90 días)</div>
+      <div class="heatmap-wrap"><div class="heatmap" id="activity-heatmap"></div></div>
+      <div class="heatmap-legend">
+        <span>Menos</span>
+        <span class="hm-cell" style="background:var(--surface2)"></span>
+        <span class="hm-cell" style="background:rgba(211,129,41,0.25)"></span>
+        <span class="hm-cell" style="background:rgba(211,129,41,0.5)"></span>
+        <span class="hm-cell" style="background:rgba(211,129,41,0.75)"></span>
+        <span class="hm-cell" style="background:var(--teal)"></span>
+        <span>Más</span>
+      </div>
+    </div>
+    <div class="chart-box">
+      <div class="slabel">Tu hora más productiva</div>
+      <div class="tod-bars" id="tod-bars"></div>
+      <div class="tod-insight" id="tod-insight" style="display:none"></div>
+    </div>
   </div>
 </div>
 
@@ -336,12 +396,13 @@ function enterApp() {
 
 // ── Tabs ──────────────────────────────────────────────
 function switchTab(name) {
-  document.querySelectorAll('.tab').forEach((t,i) => t.classList.toggle('active', ['home','history','badges','bets'][i]===name));
+  document.querySelectorAll('.tab').forEach((t,i) => t.classList.toggle('active', ['home','history','badges','bets','activity'][i]===name));
   document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
   document.getElementById('tab-'+name).classList.add('active');
-  if(name==='history') loadHistory();
-  if(name==='bets')    loadBets();
+  if(name==='history')  loadHistory();
+  if(name==='bets')     loadBets();
   if(name==='badges' && lastStats.length) renderBadges(lastStats);
+  if(name==='activity') loadActivity();
 }
 
 // ── Timer ─────────────────────────────────────────────
@@ -493,6 +554,75 @@ function renderBadgeSet(elId, earned) {
   ).join('');
 }
 
+// ── Actividad: calendario tipo GitHub + hora más productiva ──
+async function loadActivity() {
+  if(!me) return;
+  const d = await api(`/activity/${me.id}`);
+  renderHeatmap(d.days || {});
+  renderTimeOfDay(d.time_buckets || {}, d.top_bucket);
+}
+
+function renderHeatmap(days) {
+  const el = document.getElementById('activity-heatmap');
+  el.innerHTML = '';
+  const today = new Date();
+  const cells = [];
+  for(let i=89;i>=0;i--){
+    const dt = new Date(); dt.setDate(today.getDate()-i);
+    cells.push(dt.toISOString().slice(0,10));
+  }
+  // padding inicial para que las semanas arranquen en lunes
+  const firstDow = (new Date(cells[0]+'T00:00:00').getDay()+6)%7;
+  for(let i=0;i<firstDow;i++) cells.unshift(null);
+
+  const max = Math.max(1, ...Object.values(days));
+  cells.forEach(iso=>{
+    const c = document.createElement('div');
+    c.className = 'hm-cell';
+    if(iso){
+      const secs = days[iso]||0;
+      c.style.background = heatColor(secs, max);
+      c.title = `${iso}: ${fmtHM(secs)}`;
+    } else {
+      c.style.visibility = 'hidden';
+    }
+    el.appendChild(c);
+  });
+}
+
+function heatColor(secs, max) {
+  if(secs<=0) return 'var(--surface2)';
+  const r = secs/max;
+  if(r<0.25) return 'rgba(211,129,41,0.25)';
+  if(r<0.5)  return 'rgba(211,129,41,0.5)';
+  if(r<0.75) return 'rgba(211,129,41,0.75)';
+  return 'var(--teal)';
+}
+
+const TOD_LABELS = {madrugada:'🌌 Madrugada', mañana:'🌅 Mañana', tarde:'☀️ Tarde', noche:'🌙 Noche'};
+const TOD_PHRASES = {madrugada:'de madrugada 🌌', mañana:'a la mañana 🌅', tarde:'a la tarde ☀️', noche:'de noche 🌙'};
+
+function renderTimeOfDay(buckets, top) {
+  const wrap = document.getElementById('tod-bars'); wrap.innerHTML='';
+  const total = Object.values(buckets).reduce((a,b)=>a+b,0);
+  ['madrugada','mañana','tarde','noche'].forEach(k=>{
+    const secs = buckets[k]||0;
+    const pctW = total>0 ? Math.round(secs/total*100) : 0;
+    const row = document.createElement('div'); row.className='tod-row';
+    row.innerHTML = `<div class="tod-lbl">${TOD_LABELS[k]}</div>
+      <div class="tod-bar-wrap"><div class="tod-bar-fill" style="width:${pctW}%"></div></div>
+      <div class="tod-val">${fmtHM(secs)}</div>`;
+    wrap.appendChild(row);
+  });
+  const insight = document.getElementById('tod-insight');
+  if(top && total>0) {
+    insight.style.display = '';
+    insight.textContent = `Rendís más ${TOD_PHRASES[top]} — ahí concentraste la mayor parte de tus horas de estudio.`;
+  } else {
+    insight.style.display = 'none';
+  }
+}
+
 // ── Animaciones y Celebraciones (recuperadas del código 1) ──
 function fireDaily() {
   const colors = ['#ff4444','#ffbb00','#00cc88','#4488ff','#ff44cc','#ffffff'];
@@ -597,6 +727,22 @@ async function refresh() {
   if(frD) addStat(sc, fmtHM(frD.total_seconds),  `${frD.username} total`, 't');
   if(myD&&frD) addStat(sc, myD.total_sessions+frD.total_sessions, 'Sesiones totales', '');
 
+  // récords y promedios
+  const rc = document.getElementById('records-stats'); rc.innerHTML='';
+  if(myD) addStat(rc, fmtHM(myD.avg_session_seconds||0), `${myD.username} prom/sesión`, 'p');
+  if(frD) addStat(rc, fmtHM(frD.avg_session_seconds||0), `${frD.username} prom/sesión`, 't');
+  if(myD&&frD) {
+    const topStreak = Math.max(myD.best_streak||0, frD.best_streak||0);
+    const topName   = (myD.best_streak||0)>=(frD.best_streak||0) ? myD.username : frD.username;
+    addStat(rc, `${topStreak}d`, `🏅 Mejor racha (${topName})`, '');
+  }
+
+  // materias más estudiadas
+  renderSubjects(myD?.subjects, 'subj-me-list');
+  renderSubjects(frD?.subjects, 'subj-rival-list');
+  if(myD) document.getElementById('subj-me-lbl').textContent = myD.username;
+  if(frD) document.getElementById('subj-rival-lbl').textContent = frD.username;
+
   // banner
   if(myD&&frD&&myD.total_seconds!==frD.total_seconds) {
     const w=myD.total_seconds>frD.total_seconds?myD:frD;
@@ -637,6 +783,24 @@ function addStat(c,val,lbl,cls) {
   const d=document.createElement('div'); d.className=`stat ${cls}`;
   d.innerHTML=`<div class="val">${val}</div><div class="lbl">${lbl}</div>`;
   c.appendChild(d);
+}
+
+function renderSubjects(subjects, containerId) {
+  const c = document.getElementById(containerId); c.innerHTML='';
+  const color = containerId==='subj-me-list' ? 'var(--purple)' : 'var(--teal)';
+  if(!subjects || subjects.length===0) {
+    c.innerHTML = '<div class="subj-empty">Sin sesiones con materia todavía</div>';
+    return;
+  }
+  const max = Math.max(...subjects.map(s=>s.seconds));
+  subjects.forEach(s=>{
+    const pctW = max>0 ? Math.round(s.seconds/max*100) : 0;
+    const row = document.createElement('div');
+    row.innerHTML = `
+      <div class="subj-row"><span>${s.subject}</span><span>${fmtHM(s.seconds)}</span></div>
+      <div class="subj-bar-wrap"><div class="subj-bar-fill" style="width:${pctW}%;background:${color}"></div></div>`;
+    c.appendChild(row);
+  });
 }
 </script>
 </body>
