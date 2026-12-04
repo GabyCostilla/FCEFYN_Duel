@@ -1,9 +1,11 @@
 from flask import Blueprint, request, jsonify, render_template
 from app import db
-from models import User, StudySession, ActiveTimer, Goal, Bet, UserBadge, TimeCapsule
+from models import User, StudySession, ActiveTimer, Goal, Bet, UserBadge, TimeCapsule, Subject, SubjectPrereq
 from datetime import datetime, date, timedelta
 from collections import defaultdict
 import calendar
+import re
+import unicodedata
 
 main = Blueprint('main', __name__)
 
@@ -735,6 +737,257 @@ def get_insights(user_id):
         payload['scoreboard'] = _scoreboard(user, rival)
         payload['together'] = _together(user, rival)
     return jsonify(payload)
+
+# ── Perfil y plan de estudios (materias y correlativas) ──
+STATUSES = ('pending', 'studying', 'regular', 'approved')
+TERMS = {'1C': '1C', '2C': '2C', 'ANUAL': 'Anual', 'A': 'Anual'}
+
+def _norm(t):
+    # sin tildes ni mayúsculas, para que "Física" y "FISICA" sean la misma materia
+    t = unicodedata.normalize('NFD', ' '.join((t or '').split()).lower())
+    return ''.join(c for c in t if unicodedata.category(c) != 'Mn')
+
+def _clean_term(t):
+    return TERMS.get((t or '').strip().upper())
+
+def _int_or_none(v):
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return None
+
+def _parse_prereqs(text):
+    """'Análisis 1, Álgebra (A)' -> [('Análisis 1','regular'), ('Álgebra','approved')]"""
+    out = []
+    for part in (text or '').replace(';', ',').split(','):
+        part = part.strip()
+        needs = 'regular'
+        m = re.search(r'\((a|r)\)\s*$', part, re.I)
+        if m:
+            needs = 'approved' if m.group(1).lower() == 'a' else 'regular'
+            part = part[:m.start()].strip()
+        if part:
+            out.append((part, needs))
+    return out
+
+def _would_cycle(subject_id, requires_id):
+    if subject_id == requires_id:
+        return True
+    seen, stack = set(), [requires_id]
+    while stack:
+        cur = stack.pop()
+        if cur == subject_id:
+            return True
+        if cur in seen:
+            continue
+        seen.add(cur)
+        stack.extend(l.requires_id for l in SubjectPrereq.query.filter_by(subject_id=cur).all())
+    return False
+
+def _set_prereqs(subj, parsed):
+    warnings = []
+    SubjectPrereq.query.filter_by(subject_id=subj.id).delete()
+    existing = {_norm(x.name): x for x in Subject.query.filter_by(user_id=subj.user_id).all()}
+    for name, needs in parsed:
+        req = existing.get(_norm(name))
+        if not req:
+            warnings.append(f'No encontré la materia "{name}" (para "{subj.name}")')
+            continue
+        if _would_cycle(subj.id, req.id):
+            warnings.append(f'"{name}" crearía un ciclo de correlativas en "{subj.name}"')
+            continue
+        if SubjectPrereq.query.filter_by(subject_id=subj.id, requires_id=req.id).first():
+            continue
+        db.session.add(SubjectPrereq(subject_id=subj.id, requires_id=req.id, needs=needs))
+        db.session.flush()
+    return warnings
+
+def _apply_fields(subj, data):
+    """Aplica los campos presentes en data. Devuelve un mensaje de error o None."""
+    if 'name' in data:
+        name = ' '.join((data.get('name') or '').split())[:120]
+        if not name:
+            return 'Nombre requerido'
+        for x in Subject.query.filter_by(user_id=subj.user_id).all():
+            if x.id != subj.id and _norm(x.name) == _norm(name):
+                return 'Ya existe una materia con ese nombre'
+        subj.name = name
+    if 'year' in data:
+        y = _int_or_none(data.get('year'))
+        subj.year = y if y and 1 <= y <= 9 else None
+    if 'term' in data:
+        subj.term = _clean_term(data.get('term'))
+    if 'status' in data:
+        if data['status'] not in STATUSES:
+            return 'Estado inválido'
+        subj.status = data['status']
+    if 'grade' in data or 'status' in data:
+        g = data.get('grade', subj.grade)
+        try:
+            g = float(g) if g not in (None, '') else None
+        except (TypeError, ValueError):
+            return 'Nota inválida'
+        if g is not None and not (0 <= g <= 10):
+            return 'La nota debe estar entre 0 y 10'
+        subj.grade = g if subj.status == 'approved' else None
+    return None
+
+def _plan_for(user_id, completed):
+    subs = Subject.query.filter_by(user_id=user_id).all()
+    by_id = {x.id: x for x in subs}
+    links = SubjectPrereq.query.filter(SubjectPrereq.subject_id.in_(list(by_id))).all() if by_id else []
+    prereqs, unlocks = defaultdict(list), defaultdict(int)
+    for l in links:
+        if l.requires_id in by_id:
+            prereqs[l.subject_id].append((l.requires_id, l.needs))
+            unlocks[l.requires_id] += 1
+    secs = defaultdict(int)
+    for sess in completed:
+        if sess.subject:
+            secs[_norm(sess.subject)] += sess.duration_seconds
+
+    def met(req_status, needs):
+        return req_status == 'approved' or (needs == 'regular' and req_status == 'regular')
+
+    items = []
+    for x in subs:
+        plist, missing, not_approved = [], [], []
+        for rid, needs in prereqs[x.id]:
+            r = by_id[rid]
+            ok = met(r.status, needs)
+            plist.append({'id': rid, 'name': r.name, 'needs': needs, 'met': ok})
+            if not ok:
+                missing.append({'name': r.name, 'needs': needs})
+            if r.status != 'approved':
+                not_approved.append(r.name)
+        can_cursar = not missing
+        can_rendir = x.status == 'regular' and not not_approved
+        display = x.status if x.status != 'pending' else ('available' if can_cursar else 'locked')
+        items.append({
+            'id': x.id, 'name': x.name, 'year': x.year, 'term': x.term,
+            'status': x.status, 'display': display, 'grade': x.grade,
+            'prereqs': plist, 'missing': missing,
+            'final_missing': not_approved if x.status == 'regular' else [],
+            'can_cursar': can_cursar, 'can_rendir': can_rendir,
+            'unlocks': unlocks[x.id], 'seconds': secs[_norm(x.name)],
+        })
+    items.sort(key=lambda i: (i['year'] is None, i['year'] or 0, i['term'] or 'Z', i['name'].lower()))
+
+    counts = defaultdict(int)
+    for i in items:
+        counts[i['display']] += 1
+    grades = [i['grade'] for i in items if i['status'] == 'approved' and i['grade'] is not None]
+    total = len(items)
+    priorities = sorted([i for i in items if i['display'] in ('available', 'studying') and i['unlocks'] > 0],
+                        key=lambda i: -i['unlocks'])[:3]
+    return {
+        'subjects': items,
+        'summary': {
+            'total': total,
+            'approved': counts['approved'], 'regular': counts['regular'],
+            'studying': counts['studying'], 'available': counts['available'],
+            'locked': counts['locked'],
+            'pct_approved': round(counts['approved'] / total * 100) if total else 0,
+            'avg_grade': round(sum(grades) / len(grades), 2) if grades else None,
+            'plan_seconds': sum(i['seconds'] for i in items),
+        },
+        'priorities': [{'name': i['name'], 'unlocks': i['unlocks']} for i in priorities],
+        'ready_finals': [i['name'] for i in items if i['can_rendir']],
+    }
+
+@main.route('/profile/<int:user_id>')
+def get_profile(user_id):
+    user = User.query.get_or_404(user_id)
+    completed = [x for x in user.sessions if x.ended_at]
+    payload = {
+        'id': user.id, 'username': user.username,
+        'member_since': user.created_at.strftime('%d/%m/%Y') if user.created_at else None,
+        'total_seconds': sum(x.duration_seconds for x in completed),
+        'total_sessions': len(completed),
+        'badges': len(user.badges),
+    }
+    payload.update(_plan_for(user_id, completed))
+    return jsonify(payload)
+
+@main.route('/subjects/<int:user_id>')
+def list_subjects(user_id):
+    subs = Subject.query.filter_by(user_id=user_id).order_by(Subject.name).all()
+    return jsonify([{'id': x.id, 'name': x.name} for x in subs])
+
+@main.route('/subjects', methods=['POST'])
+def create_subject():
+    data = request.get_json() or {}
+    user_id = data.get('user_id')
+    User.query.get_or_404(user_id)
+    subj = Subject(user_id=user_id, name='', status='pending')
+    err = _apply_fields(subj, data)
+    if err:
+        return jsonify({'error': err}), 400 if err != 'Ya existe una materia con ese nombre' else 409
+    db.session.add(subj)
+    db.session.flush()
+    warnings = _set_prereqs(subj, _parse_prereqs(data.get('prereqs_text'))) if data.get('prereqs_text') else []
+    db.session.commit()
+    return jsonify({'id': subj.id, 'warnings': warnings}), 201
+
+@main.route('/subjects/<int:subject_id>', methods=['PUT'])
+def update_subject(subject_id):
+    subj = Subject.query.get_or_404(subject_id)
+    data = request.get_json() or {}
+    err = _apply_fields(subj, data)
+    if err:
+        db.session.rollback()
+        return jsonify({'error': err}), 400
+    warnings = []
+    if 'prereqs_text' in data:
+        warnings = _set_prereqs(subj, _parse_prereqs(data.get('prereqs_text')))
+    db.session.commit()
+    return jsonify({'ok': True, 'warnings': warnings})
+
+@main.route('/subjects/<int:subject_id>', methods=['DELETE'])
+def delete_subject(subject_id):
+    subj = Subject.query.get_or_404(subject_id)
+    SubjectPrereq.query.filter(db.or_(SubjectPrereq.subject_id == subject_id,
+                                      SubjectPrereq.requires_id == subject_id)).delete(synchronize_session=False)
+    db.session.delete(subj)
+    db.session.commit()
+    return jsonify({'ok': True})
+
+@main.route('/subjects/import', methods=['POST'])
+def import_subjects():
+    """Una materia por línea: Nombre | año | cuatrimestre | correlativas (separadas por coma, (A) = aprobada)"""
+    data = request.get_json() or {}
+    user_id = data.get('user_id')
+    User.query.get_or_404(user_id)
+    lines = [l.strip() for l in (data.get('text') or '').splitlines()
+             if l.strip() and not l.strip().startswith('#')][:200]
+    existing = {_norm(x.name): x for x in Subject.query.filter_by(user_id=user_id).all()}
+    created = updated = 0
+    rows = []
+    for line in lines:
+        parts = [p.strip() for p in line.split('|')]
+        name = ' '.join(parts[0].split())[:120]
+        if not name:
+            continue
+        year = _int_or_none(parts[1]) if len(parts) > 1 else None
+        year = year if year and 1 <= year <= 9 else None
+        term = _clean_term(parts[2]) if len(parts) > 2 else None
+        subj = existing.get(_norm(name))
+        if subj:
+            subj.year, subj.term = year, term
+            updated += 1
+        else:
+            subj = Subject(user_id=user_id, name=name, year=year, term=term, status='pending')
+            db.session.add(subj)
+            existing[_norm(name)] = subj
+            created += 1
+        rows.append((subj, parts[3] if len(parts) > 3 else None))
+    db.session.flush()
+    warnings = []
+    for subj, ptxt in rows:
+        if ptxt is not None:
+            warnings += _set_prereqs(subj, _parse_prereqs(ptxt))
+    db.session.commit()
+    return jsonify({'created': created, 'updated': updated, 'warnings': warnings})
 
 @main.route('/health')
 def health():

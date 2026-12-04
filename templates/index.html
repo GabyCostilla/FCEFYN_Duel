@@ -152,6 +152,35 @@ td{padding:.65rem 1rem;border-top:1px solid var(--border);}
 .wk-cell{min-height:34px;border-radius:5px;background:var(--surface2);display:flex;align-items:center;justify-content:center;font-size:.64rem;color:var(--text);}
 .subj-flag{color:var(--orange);}
 
+/* ── Perfil y plan de estudios ── */
+.clickable{cursor:pointer;text-decoration:underline dotted;text-underline-offset:4px;text-decoration-color:var(--muted);}
+.clickable:hover{color:var(--teal);}
+.prof-overlay{align-items:flex-start;overflow-y:auto;}
+.prof-sheet{background:var(--bg);border:1px solid var(--border);border-radius:var(--radius);width:100%;max-width:880px;padding:1.5rem;margin:1rem auto;}
+.prof-head{display:flex;justify-content:space-between;align-items:flex-start;gap:1rem;margin-bottom:1.25rem;}
+.prof-name{font-size:1.5rem;font-weight:700;letter-spacing:-.5px;}
+.prof-sub{font-size:.82rem;color:var(--muted);margin-top:.2rem;}
+.prof-actions{display:flex;gap:.5rem;flex-wrap:wrap;margin:1.25rem 0 1rem;}
+.year-head{display:flex;justify-content:space-between;align-items:baseline;margin:1.4rem 0 .6rem;}
+.year-head .yt{font-size:1rem;font-weight:700;}
+.year-head .yc{font-size:.78rem;color:var(--muted);}
+.subj-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:.75rem;}
+.sj{background:var(--surface);border:1px solid var(--border);border-left:4px solid var(--muted);border-radius:var(--rsm);padding:.85rem .95rem;display:flex;flex-direction:column;gap:.4rem;}
+.sj.edit{cursor:pointer;transition:transform .1s,border-color .2s;}
+.sj.edit:hover{transform:translateY(-1px);border-color:var(--teal);}
+.sj.locked{opacity:.62;}
+.sj-top{display:flex;justify-content:space-between;gap:.5rem;align-items:flex-start;}
+.sj-name{font-size:.92rem;font-weight:600;line-height:1.25;}
+.sj-st{font-size:.68rem;font-weight:700;text-transform:uppercase;letter-spacing:.04em;white-space:nowrap;}
+.sj-info{font-size:.78rem;color:var(--muted);line-height:1.4;}
+.sj-chips{display:flex;flex-wrap:wrap;gap:.35rem;}
+.sj-chip{font-size:.68rem;background:var(--surface2);border-radius:999px;padding:2px 8px;color:var(--muted);}
+.modal.wide{max-width:430px;}
+.modal label{font-size:.75rem;color:var(--muted);margin-bottom:-.5rem;}
+.form-row{display:flex;gap:.6rem;}
+.form-row>div{flex:1;display:flex;flex-direction:column;gap:.4rem;}
+.form-msg{font-size:.8rem;color:var(--orange);line-height:1.4;}
+
 /* ── Estilos de Celebración (recuperados del código 1) ── */
 #celebration-overlay{
   position:fixed;inset:0;z-index:200;display:none;
@@ -185,7 +214,7 @@ td{padding:.65rem 1rem;border-top:1px solid var(--border);}
     </div>
     <p class="err" id="login-err"></p>
   </div>
-  <p style="color:var(--muted);font-size:.8rem">Hecho por GabyCostilla y InsxSanti 2026</p>
+  <p style="color:var(--muted);font-size:.8rem">Sincroniza en tiempo real · Todo se guarda en MySQL</p>
 </div>
 
 <!-- APP -->
@@ -359,6 +388,61 @@ td{padding:.65rem 1rem;border-top:1px solid var(--border);}
   </div>
 </div>
 
+<!-- PERFIL -->
+<div class="overlay prof-overlay" id="profile-overlay" style="display:none">
+  <div class="prof-sheet">
+    <div class="prof-head">
+      <div><div class="prof-name" id="prof-name">–</div><div class="prof-sub" id="prof-sub"></div></div>
+      <button class="btn btn-secondary btn-sm" onclick="closeProfile()">✕ Cerrar</button>
+    </div>
+    <div id="prof-body"></div>
+  </div>
+</div>
+
+<!-- MODAL: materia -->
+<div class="overlay" id="modal-subject" style="display:none">
+  <div class="modal wide">
+    <h3 id="subj-title">Materia</h3>
+    <label>Nombre</label>
+    <input type="text" id="sj-name" placeholder="Ej: Análisis Matemático 1"/>
+    <div class="form-row">
+      <div><label>Año</label><input type="number" id="sj-year" min="1" max="9" placeholder="1"/></div>
+      <div><label>Cursado</label>
+        <select id="sj-term"><option value="">—</option><option value="1C">1° cuatrimestre</option><option value="2C">2° cuatrimestre</option><option value="Anual">Anual</option></select></div>
+    </div>
+    <div class="form-row">
+      <div><label>Estado</label>
+        <select id="sj-status" onchange="syncGradeField()">
+          <option value="pending">Pendiente</option><option value="studying">Cursando</option>
+          <option value="regular">Regular (final pendiente)</option><option value="approved">Aprobada</option></select></div>
+      <div id="sj-grade-wrap" style="display:none"><label>Nota final</label><input type="number" id="sj-grade" min="0" max="10" step="0.5" placeholder="8"/></div>
+    </div>
+    <label>Correlativas (separadas por coma · agregá (A) si hay que tenerla aprobada)</label>
+    <input type="text" id="sj-prereqs" placeholder="Ej: Álgebra, Análisis Matemático 1 (A)"/>
+    <div class="form-msg" id="sj-msg"></div>
+    <div class="modal-footer">
+      <button class="btn btn-danger btn-sm" id="sj-delete" onclick="deleteSubject()" style="margin-right:auto">Eliminar</button>
+      <button class="btn btn-secondary" onclick="closeSubjectModal()">Cancelar</button>
+      <button class="btn btn-primary" onclick="saveSubject()">Guardar</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: importar plan -->
+<div class="overlay" id="modal-import" style="display:none">
+  <div class="modal wide">
+    <h3>📥 Importar plan de estudios</h3>
+    <div class="sj-info">Una materia por línea con este formato:<br><b>Nombre | año | cuatrimestre | correlativas</b><br>Cuatrimestre: 1C, 2C o Anual. Las correlativas van separadas por coma; agregá <b>(A)</b> si hay que tenerla aprobada (por defecto alcanza con regular). Si una materia ya existe, se actualiza. Las líneas que empiezan con # se ignoran.</div>
+    <textarea id="import-text" rows="9" placeholder="Álgebra | 1 | 1C&#10;Física 1 | 1 | 2C | Álgebra&#10;Análisis 2 | 2 | 1C | Análisis 1 (A), Álgebra"></textarea>
+    <div class="form-msg" id="import-msg"></div>
+    <div class="modal-footer">
+      <button class="btn btn-secondary" onclick="closeImportModal()">Cerrar</button>
+      <button class="btn btn-primary" onclick="doImport()">Importar</button>
+    </div>
+  </div>
+</div>
+<datalist id="subj-list"></datalist>
+
 <!-- MODAL: goal -->
 <div class="overlay" id="modal-goal" style="display:none">
   <div class="modal">
@@ -458,6 +542,16 @@ function enterApp() {
   document.getElementById('topbar-name').textContent = me.username;
   document.getElementById('me-name').textContent = me.username;
   document.getElementById('leg-me').textContent = me.username;
+  ['me-name','topbar-name'].forEach(id => {
+    const e = document.getElementById(id);
+    e.classList.add('clickable'); e.title = 'Ver mi perfil y plan de estudios';
+    e.onclick = () => openProfile(me.id, true);
+  });
+  const rn = document.getElementById('rival-name');
+  rn.classList.add('clickable'); rn.title = 'Ver perfil del rival';
+  rn.onclick = () => { const r = lastStats.find(x => x.id !== me.id); if(r) openProfile(r.id, false); };
+  document.getElementById('subject-input').setAttribute('list', 'subj-list');
+  refreshSubjectList();
   refresh();
   setInterval(refresh, 5000);
 }
@@ -955,6 +1049,159 @@ async function loadInsights() {
   }
 
   root.innerHTML = h;
+}
+
+// ── Perfil y plan de estudios ─────────────────────────
+let profData = null, profEditable = false, profUserId = null, editingSubjectId = null;
+const ST_LABEL = {approved:'Aprobada', regular:'Regular', studying:'Cursando', available:'Disponible', locked:'Bloqueada'};
+const ST_ICON  = {approved:'✅', regular:'📝', studying:'📖', available:'🟢', locked:'🔒'};
+const ST_COLOR = {approved:'var(--green)', regular:'var(--teal)', studying:'#60a5fa', available:'var(--text)', locked:'var(--muted)'};
+
+async function openProfile(userId, editable) {
+  profUserId = userId; profEditable = editable;
+  document.getElementById('profile-overlay').style.display = 'flex';
+  document.getElementById('prof-body').innerHTML = '<div class="capsule-empty">Cargando…</div>';
+  await loadProfile();
+}
+function closeProfile() { document.getElementById('profile-overlay').style.display = 'none'; }
+document.addEventListener('keydown', e => {
+  if(e.key !== 'Escape') return;
+  for(const id of ['modal-subject','modal-import']) {
+    const m = document.getElementById(id);
+    if(m.style.display === 'flex') { m.style.display = 'none'; return; }
+  }
+  closeProfile();
+});
+
+async function loadProfile() {
+  profData = await api(`/profile/${profUserId}`);
+  renderProfile();
+}
+
+function subjectCard(s) {
+  const d = s.display, nm = n => `${esc(n.name)} (${n.needs==='approved'?'aprobada':'regular'})`;
+  let info = '';
+  if(d==='locked')         info = `🔒 Te falta: ${s.missing.map(nm).join(', ')}`;
+  else if(d==='available') info = '🟢 Ya podés cursarla';
+  else if(d==='studying')  info = '📖 La estás cursando';
+  else if(d==='regular')   info = s.can_rendir ? '📝 Lista para rendir el final'
+                                   : `📝 Para rendir te falta aprobar: ${s.final_missing.map(esc).join(', ')}`;
+  else if(d==='approved')  info = s.grade!==null ? `⭐ Nota final: ${s.grade}` : 'Aprobada';
+  const chips = [];
+  if(s.term) chips.push(s.term);
+  if(s.unlocks>0 && d!=='approved') chips.push(`🔓 desbloquea ${s.unlocks}`);
+  if(s.seconds>0) chips.push(`⏱ ${fmtHM(s.seconds)}`);
+  return `<div class="sj ${d==='locked'?'locked':''} ${profEditable?'edit':''}" style="border-left-color:${ST_COLOR[d]}" ${profEditable?`onclick="openSubjectModal(${s.id})"`:''}>
+    <div class="sj-top"><div class="sj-name">${esc(s.name)}</div><div class="sj-st" style="color:${ST_COLOR[d]}">${ST_ICON[d]} ${ST_LABEL[d]}</div></div>
+    <div class="sj-info">${info}</div>
+    ${chips.length?`<div class="sj-chips">${chips.map(c=>`<span class="sj-chip">${c}</span>`).join('')}</div>`:''}
+  </div>`;
+}
+
+function renderProfile() {
+  const p = profData, sm = p.summary;
+  document.getElementById('prof-name').textContent = (profEditable ? '👤 ' : '👀 ') + p.username;
+  document.getElementById('prof-sub').textContent = (p.member_since ? `En FCEFYN Duel desde el ${p.member_since} · ` : '')
+    + `${fmtHM(p.total_seconds)} estudiadas · ${p.total_sessions} sesiones · ${p.badges} logros`
+    + (profEditable ? '' : ' · vista de solo lectura');
+
+  let h = '';
+  if(sm.total === 0) {
+    h = `<div class="capsule-empty">${profEditable
+      ? 'Todavía no cargaste tu plan de estudios. Podés agregar materias una por una o pegar el plan completo de una sola vez.'
+      : 'Este perfil todavía no tiene materias cargadas.'}</div>`;
+  } else {
+    h += `<div class="stats-grid">
+      ${statBox(sm.pct_approved+'%', `Carrera aprobada (${sm.approved}/${sm.total})`, 'p')}
+      ${statBox(sm.regular, 'Finales pendientes', 't')}
+      ${statBox(sm.studying, 'Cursando')}
+      ${statBox(sm.available, 'Disponibles para cursar')}
+      ${statBox(sm.avg_grade!==null?sm.avg_grade:'—', 'Promedio')}
+      ${statBox(fmtHM(sm.plan_seconds), 'Horas en materias del plan')}
+    </div>
+    <div class="progress-bar" style="margin-top:1rem"><div class="progress-fill" style="width:${sm.pct_approved}%"></div></div>`;
+    if(p.ready_finals.length) h += noteBox(`📝 Finales listos para rendir: <b>${p.ready_finals.map(esc).join(', ')}</b>.`);
+    if(profEditable && p.priorities.length)
+      h += noteBox(`🎯 Para destrabar la carrera, priorizá: ${p.priorities.map(x=>`<b>${esc(x.name)}</b> (abre ${x.unlocks})`).join(' · ')}.`);
+  }
+
+  if(profEditable) h += `<div class="prof-actions">
+    <button class="btn btn-primary btn-sm" onclick="openSubjectModal()">+ Agregar materia</button>
+    <button class="btn btn-secondary btn-sm" onclick="openImportModal()">📥 Importar plan</button></div>`;
+
+  const groups = {};
+  p.subjects.forEach(s => (groups[s.year ?? 0] ??= []).push(s));
+  Object.keys(groups).map(Number).sort((a,b)=>(a||99)-(b||99)).forEach(y => {
+    const list = groups[y], done = list.filter(s=>s.status==='approved').length;
+    h += `<div class="year-head"><span class="yt">${y?y+'° año':'Sin año asignado'}</span><span class="yc">${done}/${list.length} aprobadas</span></div>
+      <div class="subj-grid">${list.map(subjectCard).join('')}</div>`;
+  });
+  document.getElementById('prof-body').innerHTML = h;
+}
+
+function syncGradeField() {
+  document.getElementById('sj-grade-wrap').style.display = document.getElementById('sj-status').value==='approved' ? '' : 'none';
+}
+function openSubjectModal(id) {
+  editingSubjectId = id ?? null;
+  const s = id ? profData.subjects.find(x=>x.id===id) : null;
+  document.getElementById('subj-title').textContent = s ? 'Editar materia' : 'Nueva materia';
+  document.getElementById('sj-name').value    = s ? s.name : '';
+  document.getElementById('sj-year').value    = s?.year ?? '';
+  document.getElementById('sj-term').value    = s?.term ?? '';
+  document.getElementById('sj-status').value  = s ? s.status : 'pending';
+  document.getElementById('sj-grade').value   = s?.grade ?? '';
+  document.getElementById('sj-prereqs').value = s ? s.prereqs.map(x=>x.name+(x.needs==='approved'?' (A)':'')).join(', ') : '';
+  document.getElementById('sj-delete').style.display = s ? '' : 'none';
+  document.getElementById('sj-msg').textContent = '';
+  syncGradeField();
+  document.getElementById('modal-subject').style.display = 'flex';
+  document.getElementById('sj-name').focus();
+}
+function closeSubjectModal() { document.getElementById('modal-subject').style.display = 'none'; }
+
+async function saveSubject() {
+  const status = document.getElementById('sj-status').value;
+  const body = {
+    user_id: me.id,
+    name: document.getElementById('sj-name').value,
+    year: document.getElementById('sj-year').value,
+    term: document.getElementById('sj-term').value,
+    status,
+    grade: status==='approved' ? document.getElementById('sj-grade').value : '',
+    prereqs_text: document.getElementById('sj-prereqs').value,
+  };
+  const msg = document.getElementById('sj-msg');
+  const r = await api(editingSubjectId ? `/subjects/${editingSubjectId}` : '/subjects',
+                      {method: editingSubjectId ? 'PUT' : 'POST', body: JSON.stringify(body)});
+  if(r.error) { msg.textContent = r.error; return; }
+  if(r.warnings && r.warnings.length) { msg.textContent = '⚠️ ' + r.warnings.join(' · '); }
+  else closeSubjectModal();
+  await loadProfile(); refreshSubjectList();
+}
+async function deleteSubject() {
+  if(!editingSubjectId || !confirm('¿Eliminar esta materia? También se quitan sus correlativas.')) return;
+  await api(`/subjects/${editingSubjectId}`, {method:'DELETE'});
+  closeSubjectModal(); await loadProfile(); refreshSubjectList();
+}
+
+function openImportModal() { document.getElementById('import-msg').textContent=''; document.getElementById('modal-import').style.display='flex'; document.getElementById('import-text').focus(); }
+function closeImportModal() { document.getElementById('modal-import').style.display='none'; }
+async function doImport() {
+  const text = document.getElementById('import-text').value.trim();
+  const msg = document.getElementById('import-msg');
+  if(!text) { msg.textContent = 'Pegá al menos una materia.'; return; }
+  const r = await api('/subjects/import', {method:'POST', body: JSON.stringify({user_id: me.id, text})});
+  if(r.error) { msg.textContent = r.error; return; }
+  msg.style.color = 'var(--green)';
+  msg.textContent = `✅ ${r.created} creadas, ${r.updated} actualizadas.` + (r.warnings.length ? ' ⚠️ ' + r.warnings.join(' · ') : '');
+  await loadProfile(); refreshSubjectList();
+}
+
+async function refreshSubjectList() {
+  if(!me) return;
+  const list = await api(`/subjects/${me.id}`);
+  document.getElementById('subj-list').innerHTML = list.map(s=>`<option value="${esc(s.name)}"></option>`).join('');
 }
 
 // ── Animaciones y Celebraciones (recuperadas del código 1) ──

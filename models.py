@@ -61,3 +61,23 @@ class TimeCapsule(db.Model):
     data_json    = db.Column(db.JSON, nullable=False)
     generated_at = db.Column(db.DateTime, default=datetime.utcnow)
     __table_args__ = (db.UniqueConstraint('user_id', 'year', 'month'),)
+
+class Subject(db.Model):
+    __tablename__ = 'subjects'
+    id      = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    name    = db.Column(db.String(120), nullable=False)
+    year    = db.Column(db.Integer, nullable=True)
+    term    = db.Column(db.String(10), nullable=True)           # '1C', '2C', 'Anual'
+    status  = db.Column(db.String(12), nullable=False, default='pending')  # pending / studying / regular / approved
+    grade   = db.Column(db.Float, nullable=True)
+    __table_args__ = (db.UniqueConstraint('user_id', 'name'),)
+
+
+class SubjectPrereq(db.Model):
+    __tablename__ = 'subject_prereqs'
+    id          = db.Column(db.Integer, primary_key=True)
+    subject_id  = db.Column(db.Integer, db.ForeignKey('subjects.id'), nullable=False)
+    requires_id = db.Column(db.Integer, db.ForeignKey('subjects.id'), nullable=False)
+    needs       = db.Column(db.String(10), nullable=False, default='regular')  # 'regular' o 'approved' para poder cursar
+    __table_args__ = (db.UniqueConstraint('subject_id', 'requires_id'),)
