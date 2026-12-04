@@ -19,6 +19,12 @@ BADGES = {
     'total_100h':     {'label': '100 hs totales',        'icon': '👑'},
     'sessions_10':    {'label': '10 sesiones',           'icon': '✅'},
     'sessions_50':    {'label': '50 sesiones',           'icon': '🌟'},
+    'early_bird':     {'label': 'Madrugador (5 antes de las 7)',        'icon': '🌅'},
+    'night_owl':      {'label': 'Noctámbulo (5 de noche)',              'icon': '🦉'},
+    'marathon':       {'label': 'Maratonista (sesión de 4 hs)',         'icon': '🏃'},
+    'weekend_warrior':{'label': 'Guerrero de finde (2 hs sáb y dom)',   'icon': '⚔️'},
+    'multi_subject':  {'label': 'Multimateria (5 en una semana)',       'icon': '🧠'},
+    'comeback':       {'label': 'El regreso (tras 7 días sin estudiar)','icon': '↩️'},
 }
 
 def check_and_award_badges(user):
@@ -57,6 +63,28 @@ def check_and_award_badges(user):
     if streak >= 3:  award('streak_3')
     if streak >= 7:  award('streak_7')
     if streak >= 30: award('streak_30')
+
+    # ── logros derivados de los datos existentes ──
+    local_sessions = [(_local(s.started_at), s) for s in completed]
+    if sum(1 for ls, _ in local_sessions if 4 <= ls.hour < 7) >= 5:
+        award('early_bird')
+    if sum(1 for ls, _ in local_sessions if ls.hour >= 22 or ls.hour < 4) >= 5:
+        award('night_owl')
+    if any(s.duration_seconds >= 4 * 3600 for s in completed):
+        award('marathon')
+    dmap = _day_totals(completed)
+    if any(dmap.get(d, 0) >= 7200 and dmap.get(d + timedelta(days=1), 0) >= 7200
+           for d in dmap if d.weekday() == 5):
+        award('weekend_warrior')
+    wk_subj = defaultdict(set)
+    for ls, s in local_sessions:
+        if s.subject:
+            wk_subj[_monday(ls.date())].add(s.subject.strip().lower())
+    if any(len(v) >= 5 for v in wk_subj.values()):
+        award('multi_subject')
+    ds = sorted(dmap)
+    if any((b - a).days > 7 for a, b in zip(ds, ds[1:])):
+        award('comeback')
 
     db.session.commit()
     return streak, new_badges
@@ -270,6 +298,7 @@ def get_stats():
         for s in completed:
             day_map[str(s.started_at.date())] += s.duration_seconds
         history = [{'day': d, 'seconds': secs} for d, secs in sorted(day_map.items())][-7:]
+        best_day_seconds = max(day_map.values(), default=0)
 
         # goal
         goal = {'daily_hours': 2.0, 'weekly_hours': 10.0}
@@ -289,6 +318,7 @@ def get_stats():
             'active_paused': active_paused,
             'streak': streak,
             'best_streak': best_streak,
+            'best_day_seconds': best_day_seconds,
             'sessions_this_week': sessions_week,
             'avg_session_seconds': avg_session_sec,
             'subjects': subjects,
@@ -485,6 +515,226 @@ def get_available_capsules(user_id):
     completed = [s for s in user.sessions if s.ended_at]
     months = sorted({(s.started_at.year, s.started_at.month) for s in completed}, reverse=True)
     return jsonify([{'year': y, 'month': m, 'month_name': MONTHS_ES[m]} for y, m in months])
+
+# ── Insights (todo calculado con las sesiones existentes) ──
+def _local(dt):
+    return dt + timedelta(hours=LOCAL_UTC_OFFSET_HOURS)
+
+def _monday(d):
+    return d - timedelta(days=d.weekday())
+
+def _day_totals(completed):
+    m = defaultdict(int)
+    for s in completed:
+        m[_local(s.started_at).date()] += s.duration_seconds
+    return m
+
+def _merge_intervals(iv):
+    out = []
+    for st, en in sorted(iv):
+        if out and st <= out[-1][1]:
+            if en > out[-1][1]:
+                out[-1] = (out[-1][0], en)
+        else:
+            out.append((st, en))
+    return out
+
+def _overlap_seconds(a, b):
+    i = j = 0
+    total = 0.0
+    while i < len(a) and j < len(b):
+        st = max(a[i][0], b[j][0])
+        en = min(a[i][1], b[j][1])
+        if en > st:
+            total += (en - st).total_seconds()
+        if a[i][1] < b[j][1]:
+            i += 1
+        else:
+            j += 1
+    return int(total)
+
+def _user_insights(user):
+    completed = [s for s in user.sessions if s.ended_at]
+    if not completed:
+        return None
+    now = datetime.utcnow()
+    today = _local(now).date()
+    day_map = _day_totals(completed)
+    week_map = defaultdict(int)
+    for d, secs in day_map.items():
+        week_map[_monday(d)] += secs
+
+    # foco: tiempo efectivo vs. tiempo que la sesión estuvo abierta
+    def focus_of(sessions):
+        wall = sum(max(0, (s.ended_at - s.started_at).total_seconds()) for s in sessions)
+        act = sum(s.duration_seconds for s in sessions)
+        return round(min(100, act / wall * 100)) if wall > 0 else None
+    recent = [s for s in completed if s.started_at >= now - timedelta(days=30)]
+    focus = {'overall': focus_of(completed), 'last_30d': focus_of(recent)}
+
+    # récords personales
+    best_day = max(day_map, key=day_map.get)
+    best_week = max(week_map, key=week_map.get)
+    longest = max(completed, key=lambda s: s.duration_seconds)
+    records = {
+        'best_day': {'date': best_day.strftime('%d/%m/%Y'), 'seconds': day_map[best_day]},
+        'best_week': {'date': best_week.strftime('%d/%m/%Y'), 'seconds': week_map[best_week]},
+        'longest_session': {'date': _local(longest.started_at).strftime('%d/%m/%Y'),
+                            'seconds': longest.duration_seconds,
+                            'subject': longest.subject or '—'},
+    }
+
+    # semana tipo: matriz día de la semana x franja horaria
+    bucket_keys = ['madrugada', 'mañana', 'tarde', 'noche']
+    matrix = [[0] * 4 for _ in range(7)]
+    for s in completed:
+        ls = _local(s.started_at)
+        matrix[ls.weekday()][bucket_keys.index(_bucket_for_hour(ls.hour))] += s.duration_seconds
+    flat_max = max(max(r) for r in matrix)
+    top_cell = None
+    if flat_max > 0:
+        for i, r in enumerate(matrix):
+            for j, v in enumerate(r):
+                if v == flat_max:
+                    top_cell = {'weekday': WEEKDAYS_ES[i], 'bucket': bucket_keys[j]}
+
+    # efecto "arrancar temprano"
+    first_start = {}
+    for s in completed:
+        ls = _local(s.started_at)
+        h = ls.hour + ls.minute / 60
+        d = ls.date()
+        if d not in first_start or h < first_start[d]:
+            first_start[d] = h
+    early = [day_map[d] for d, h in first_start.items() if 4 <= h < 10]
+    other = [day_map[d] for d, h in first_start.items() if not (4 <= h < 10)]
+    early_effect = None
+    if len(early) >= 3 and len(other) >= 3:
+        ea, oa = sum(early) / len(early), sum(other) / len(other)
+        early_effect = {'early_days': len(early), 'other_days': len(other),
+                        'early_avg': round(ea), 'other_avg': round(oa),
+                        'diff_pct': round((ea - oa) / oa * 100) if oa > 0 else None}
+
+    # duración de sesión: cortas / medias / largas
+    groups = {'corta': [0, 0], 'media': [0, 0], 'larga': [0, 0]}
+    for s in completed:
+        k = 'corta' if s.duration_seconds < 1800 else ('media' if s.duration_seconds < 7200 else 'larga')
+        groups[k][0] += 1
+        groups[k][1] += s.duration_seconds
+    lengths = {k: {'count': v[0], 'seconds': v[1]} for k, v in groups.items()}
+
+    # dónde se cortan las rachas
+    days_sorted = sorted(day_map)
+    breaks = [0] * 7
+    for a, b in zip(days_sorted, days_sorted[1:]):
+        if (b - a).days > 1:
+            breaks[(a + timedelta(days=1)).weekday()] += 1
+    total_breaks = sum(breaks)
+    streak_breaks = {
+        'total': total_breaks,
+        'top_weekday': WEEKDAYS_ES[breaks.index(max(breaks))] if total_breaks >= 2 else None,
+    }
+
+    # cumplimiento de metas (usa la meta actual)
+    goal = user.goal
+    dh = goal.daily_hours if goal else 2.0
+    wh = goal.weekly_hours if goal else 10.0
+    d_thr = max(dh, 0.01) * 3600
+    w_thr = max(wh, 0.01) * 3600
+    met_days = sum(1 for v in day_map.values() if v >= d_thr)
+    met_weeks = sum(1 for v in week_map.values() if v >= w_thr)
+    span = (today - days_sorted[0]).days + 1
+    check = today if day_map.get(today, 0) >= d_thr else today - timedelta(days=1)
+    goal_streak = 0
+    while day_map.get(check, 0) >= d_thr:
+        goal_streak += 1
+        check -= timedelta(days=1)
+    goals = {'daily_hours': dh, 'weekly_hours': wh, 'days_met': met_days,
+             'weeks_met': met_weeks, 'pct_of_days': round(met_days / span * 100) if span > 0 else 0,
+             'current_streak': goal_streak}
+
+    # materias: última vez y peso sobre el total (solo sesiones con materia)
+    subj = {}
+    for s in completed:
+        if not s.subject:
+            continue
+        d = _local(s.started_at).date()
+        e = subj.setdefault(s.subject, {'seconds': 0, 'last': d})
+        e['seconds'] += s.duration_seconds
+        if d > e['last']:
+            e['last'] = d
+    named_total = sum(v['seconds'] for v in subj.values()) or 1
+    subjects = sorted(
+        [{'subject': k, 'seconds': v['seconds'],
+          'share': round(v['seconds'] / named_total * 100),
+          'days_since': (today - v['last']).days} for k, v in subj.items()],
+        key=lambda x: -x['days_since'])[:8]
+
+    return {'focus': focus, 'records': records, 'week_matrix': matrix,
+            'top_cell': top_cell, 'early_effect': early_effect, 'lengths': lengths,
+            'streak_breaks': streak_breaks, 'goals': goals, 'subjects': subjects}
+
+def _scoreboard(me, rival):
+    mine = _day_totals([s for s in me.sessions if s.ended_at])
+    theirs = _day_totals([s for s in rival.sessions if s.ended_at])
+    days = sorted(set(mine) | set(theirs))
+
+    def tally(keyfn):
+        a, b = defaultdict(int), defaultdict(int)
+        for d in days:
+            a[keyfn(d)] += mine.get(d, 0)
+            b[keyfn(d)] += theirs.get(d, 0)
+        return (sum(1 for k in a if a[k] > b[k]), sum(1 for k in a if b[k] > a[k]))
+
+    dw = tally(lambda d: d)
+    ww = tally(_monday)
+    mw = tally(lambda d: (d.year, d.month))
+
+    holder, run = None, 0
+    for d in reversed(days):
+        x, y = mine.get(d, 0), theirs.get(d, 0)
+        if x == y:
+            continue
+        leader = me.id if x > y else rival.id
+        if holder is None:
+            holder, run = leader, 1
+        elif leader == holder:
+            run += 1
+        else:
+            break
+    streak = None
+    if holder is not None:
+        streak = {'holder_id': holder,
+                  'holder_name': me.username if holder == me.id else rival.username,
+                  'days': run}
+
+    return {
+        'me':    {'days': dw[0], 'weeks': ww[0], 'months': mw[0],
+                  'bets': Bet.query.filter_by(winner_id=me.id, resolved=True).count()},
+        'rival': {'days': dw[1], 'weeks': ww[1], 'months': mw[1],
+                  'bets': Bet.query.filter_by(winner_id=rival.id, resolved=True).count()},
+        'streak': streak,
+    }
+
+def _together(me, rival):
+    a = _merge_intervals([(s.started_at, s.ended_at) for s in me.sessions if s.ended_at])
+    b = _merge_intervals([(s.started_at, s.ended_at) for s in rival.sessions if s.ended_at])
+    cut = datetime.utcnow() - timedelta(days=30)
+    a30 = [(max(x, cut), y) for x, y in a if y > cut]
+    b30 = [(max(x, cut), y) for x, y in b if y > cut]
+    return {'total_seconds': _overlap_seconds(a, b),
+            'last_30d_seconds': _overlap_seconds(a30, b30)}
+
+@main.route('/insights/<int:user_id>')
+def get_insights(user_id):
+    user = User.query.get_or_404(user_id)
+    rival = User.query.filter(User.id != user_id).first()
+    payload = {'me': _user_insights(user), 'rival': None}
+    if rival:
+        payload['rival'] = {'id': rival.id, 'username': rival.username}
+        payload['scoreboard'] = _scoreboard(user, rival)
+        payload['together'] = _together(user, rival)
+    return jsonify(payload)
 
 @main.route('/health')
 def health():

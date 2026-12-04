@@ -142,6 +142,16 @@ td{padding:.65rem 1rem;border-top:1px solid var(--border);}
 .capsule-dot.active{background:var(--teal);}
 .capsule-title-badge{position:absolute;top:1rem;right:1rem;background:var(--tdim);color:var(--teal);font-size:.7rem;font-weight:700;padding:4px 10px;border-radius:999px;text-transform:uppercase;letter-spacing:.05em;}
 
+/* ── Insights ── */
+.ins-note{font-size:.78rem;color:var(--muted);margin:-.4rem 0 1.5rem;line-height:1.45;}
+.ins-block{margin-bottom:1.5rem;}
+.ins-block .tod-insight{margin-top:.6rem;}
+.wk-matrix{display:grid;grid-template-columns:48px repeat(4,1fr);gap:4px;}
+.wk-head{font-size:.68rem;color:var(--muted);text-align:center;padding-bottom:2px;}
+.wk-day{font-size:.75rem;color:var(--muted);display:flex;align-items:center;}
+.wk-cell{min-height:34px;border-radius:5px;background:var(--surface2);display:flex;align-items:center;justify-content:center;font-size:.64rem;color:var(--text);}
+.subj-flag{color:var(--orange);}
+
 /* ── Estilos de Celebración (recuperados del código 1) ── */
 #celebration-overlay{
   position:fixed;inset:0;z-index:200;display:none;
@@ -175,7 +185,7 @@ td{padding:.65rem 1rem;border-top:1px solid var(--border);}
     </div>
     <p class="err" id="login-err"></p>
   </div>
-  <p style="color:var(--muted);font-size:.8rem">Sincroniza en tiempo real · Todo se guarda en MySQL</p>
+  <p style="color:var(--muted);font-size:.8rem">Hecho por GabyCostilla y InsxSanti 2026</p>
 </div>
 
 <!-- APP -->
@@ -195,6 +205,7 @@ td{padding:.65rem 1rem;border-top:1px solid var(--border);}
     <div class="tab" onclick="switchTab('bets')">🎲 Apuestas</div>
     <div class="tab" onclick="switchTab('activity')">🗓 Actividad</div>
     <div class="tab" onclick="switchTab('capsule')">🎁 Cápsula</div>
+    <div class="tab" onclick="switchTab('insights')">🧠 Insights</div>
   </div>
 
   <!-- TAB: HOME -->
@@ -329,6 +340,11 @@ td{padding:.65rem 1rem;border-top:1px solid var(--border);}
     </div>
     <div class="capsule-dots" id="capsule-dots" style="display:none"></div>
   </div>
+
+  <!-- TAB: INSIGHTS -->
+  <div class="tab-panel" id="tab-insights">
+    <div id="insights-root"><div class="capsule-empty">Cargando…</div></div>
+  </div>
 </div>
 
 <!-- MODAL: stop -->
@@ -395,6 +411,12 @@ const ALL_BADGES = {
   total_100h:    {label:'100 hs totales',icon:'👑'},
   sessions_10:   {label:'10 sesiones',icon:'✅'},
   sessions_50:   {label:'50 sesiones',icon:'🌟'},
+  early_bird:      {label:'Madrugador (5 antes de las 7)',icon:'🌅'},
+  night_owl:       {label:'Noctámbulo (5 de noche)',icon:'🦉'},
+  marathon:        {label:'Maratonista (sesión de 4 hs)',icon:'🏃'},
+  weekend_warrior: {label:'Guerrero de finde (2 hs sáb y dom)',icon:'⚔️'},
+  multi_subject:   {label:'Multimateria (5 en una semana)',icon:'🧠'},
+  comeback:        {label:'El regreso (tras 7 días sin estudiar)',icon:'↩️'},
 };
 
 let me = null, running = false, paused = false, elapsed = 0, tick = null, chart = null;
@@ -442,7 +464,7 @@ function enterApp() {
 
 // ── Tabs ──────────────────────────────────────────────
 function switchTab(name) {
-  document.querySelectorAll('.tab').forEach((t,i) => t.classList.toggle('active', ['home','history','badges','bets','activity','capsule'][i]===name));
+  document.querySelectorAll('.tab').forEach((t,i) => t.classList.toggle('active', ['home','history','badges','bets','activity','capsule','insights'][i]===name));
   document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
   document.getElementById('tab-'+name).classList.add('active');
   if(name==='history')  loadHistory();
@@ -450,6 +472,7 @@ function switchTab(name) {
   if(name==='badges' && lastStats.length) renderBadges(lastStats);
   if(name==='activity') loadActivity();
   if(name==='capsule')  loadCapsuleMonths();
+  if(name==='insights') loadInsights();
 }
 
 // ── Timer ─────────────────────────────────────────────
@@ -821,6 +844,119 @@ function capsuleGo(delta) {
 }
 function capsuleJump(i) { capsuleIdx = i; renderCapsuleSlides(); }
 
+// ── Insights ──────────────────────────────────────────
+const WD_SHORT = ['Lun','Mar','Mié','Jue','Vie','Sáb','Dom'];
+const BUCKET_KEYS = ['madrugada','mañana','tarde','noche'];
+const esc = t => String(t).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const statBox = (val, lbl, cls='') => `<div class="stat ${cls}"><div class="val">${val}</div><div class="lbl">${lbl}</div></div>`;
+const noteBox = txt => `<div class="tod-insight">${txt}</div>`;
+const daysAgo = n => n===0 ? 'hoy' : n===1 ? 'ayer' : `hace ${n} días`;
+
+async function loadInsights() {
+  if(!me) return;
+  const d = await api(`/insights/${me.id}`);
+  const root = document.getElementById('insights-root');
+  const m = d.me;
+  if(!m) { root.innerHTML = '<div class="capsule-empty">Necesitás al menos una sesión terminada para ver tus insights 🧠</div>'; return; }
+  let h = '';
+
+  // Marcador histórico
+  if(d.scoreboard && d.rival) {
+    const sb = d.scoreboard, rn = esc(d.rival.username);
+    let st = '';
+    if(sb.streak) {
+      const who = sb.streak.holder_id===me.id ? 'Vos' : esc(sb.streak.holder_name);
+      st = noteBox(sb.streak.days===1
+        ? `${who} ganó el último día con actividad.`
+        : `${who} ganó los últimos ${sb.streak.days} días con actividad seguidos.`);
+    }
+    h += `<div class="ins-block"><div class="slabel">⚔️ Marcador histórico (vos – ${rn})</div>
+      <div class="stats-grid">
+        ${statBox(`${sb.me.days} – ${sb.rival.days}`, 'Días ganados')}
+        ${statBox(`${sb.me.weeks} – ${sb.rival.weeks}`, 'Semanas ganadas')}
+        ${statBox(`${sb.me.months} – ${sb.rival.months}`, 'Meses ganados')}
+        ${statBox(`${sb.me.bets} – ${sb.rival.bets}`, 'Apuestas ganadas')}
+      </div>${st}
+      <div class="ins-note" style="margin:.6rem 0 0">Incluye la semana y el mes en curso.</div></div>`;
+
+    h += `<div class="ins-block"><div class="slabel">🤝 Horas juntos aunque separados</div>
+      <div class="stats-grid" style="grid-template-columns:repeat(2,1fr)">
+        ${statBox(fmtHM(d.together.total_seconds), 'En total', 'p')}
+        ${statBox(fmtHM(d.together.last_30d_seconds), 'Últimos 30 días', 't')}
+      </div>
+      <div class="ins-note" style="margin:.6rem 0 0">Tiempo en que ambos tenían una sesión abierta al mismo tiempo (las pausas cuentan).</div></div>`;
+  }
+
+  // Foco
+  const f = m.focus, fp = v => v===null ? '—' : v+'%';
+  h += `<div class="ins-block"><div class="slabel">🎯 Ratio de foco</div>
+    <div class="stats-grid" style="grid-template-columns:repeat(2,1fr)">
+      ${statBox(fp(f.overall), 'Histórico', 'p')}
+      ${statBox(fp(f.last_30d), 'Últimos 30 días', 't')}
+    </div>
+    <div class="ins-note" style="margin:.6rem 0 0">Qué parte del tiempo que la sesión estuvo abierta estuviste estudiando de verdad (el resto fue pausa).</div></div>`;
+
+  // Récords
+  const r = m.records;
+  h += `<div class="ins-block"><div class="slabel">🏆 Récords personales</div>
+    <div class="stats-grid">
+      ${statBox(fmtHM(r.best_day.seconds), `Mejor día · ${r.best_day.date}`, 'p')}
+      ${statBox(fmtHM(r.best_week.seconds), `Mejor semana · desde ${r.best_week.date}`, 't')}
+      ${statBox(fmtHM(r.longest_session.seconds), `Sesión más larga · ${r.longest_session.date}`)}
+    </div></div>`;
+
+  // Metas
+  const g = m.goals;
+  h += `<div class="ins-block"><div class="slabel">📈 Cumplimiento de metas</div>
+    <div class="stats-grid">
+      ${statBox(g.pct_of_days+'%', `de los días llegaste a ${g.daily_hours} h`, 'p')}
+      ${statBox(g.days_met, 'Días con meta cumplida')}
+      ${statBox(g.weeks_met, `Semanas de ${g.weekly_hours} h cumplidas`, 't')}
+    </div>
+    ${noteBox(g.current_streak>0 ? `🔥 Llevás ${g.current_streak} día${g.current_streak>1?'s':''} seguidos cumpliendo tu meta diaria.` : 'Ahora mismo no tenés una racha de metas diarias cumplidas.')}
+    <div class="ins-note" style="margin:.6rem 0 0">Se calcula con tu meta actual aplicada a todo tu historial.</div></div>`;
+
+  // Semana tipo
+  const mx = m.week_matrix, mxMax = Math.max(1, ...mx.flat());
+  h += `<div class="ins-block chart-box"><div class="slabel">🗓 Tu semana tipo</div>
+    <div class="wk-matrix">
+      <div></div>${BUCKET_KEYS.map(k=>`<div class="wk-head">${TOD_LABELS[k]}</div>`).join('')}
+      ${mx.map((row,i)=>`<div class="wk-day">${WD_SHORT[i]}</div>${row.map((v,j)=>`<div class="wk-cell" style="background:${heatColor(v,mxMax)}" title="${WD_SHORT[i]} · ${BUCKET_KEYS[j]}: ${fmtHM(v)}">${v?fmtHM(v):''}</div>`).join('')}`).join('')}
+    </div>
+    ${m.top_cell ? noteBox(`Tu combinación más fuerte: <b>${m.top_cell.weekday}</b> ${TOD_PHRASES[m.top_cell.bucket]}.`) : ''}</div>`;
+
+  // Hábitos
+  let hab = '';
+  const e = m.early_effect;
+  if(e) {
+    const diff = e.diff_pct===null ? '' : ` (${e.diff_pct>=0?'+':''}${e.diff_pct}%)`;
+    hab += noteBox(`🌅 Los días que arrancás entre las 4 y las 10 estudiás en promedio <b>${fmtHM(e.early_avg)}</b>, contra <b>${fmtHM(e.other_avg)}</b> los demás${diff}.`);
+  } else {
+    hab += noteBox('🌅 Todavía no hay suficientes días para comparar si arrancar temprano te rinde más (hacen falta al menos 3 de cada tipo).');
+  }
+  const L = m.lengths;
+  const topLen = Object.entries(L).sort((a,b)=>b[1].seconds-a[1].seconds)[0];
+  const lenNames = {corta:'cortas (menos de 30 min)', media:'medias (30 min a 2 h)', larga:'largas (más de 2 h)'};
+  hab += noteBox(`⏱ Acumulás más horas en sesiones <b>${lenNames[topLen[0]]}</b>. Tenés ${L.corta.count} cortas, ${L.media.count} medias y ${L.larga.count} largas.`);
+  const sbk = m.streak_breaks;
+  hab += noteBox(sbk.total===0 ? '🔥 Nunca cortaste una racha.'
+    : sbk.top_weekday ? `📉 Tus rachas se cortaron ${sbk.total} veces; el día que más se rompen es el <b>${sbk.top_weekday}</b>.`
+    : `📉 Tus rachas se cortaron ${sbk.total} vez; todavía no hay un patrón claro.`);
+  h += `<div class="ins-block"><div class="slabel">🧠 Hábitos detectados</div>${hab}</div>`;
+
+  // Materias
+  if(m.subjects.length) {
+    const rows = m.subjects.map(s => `
+      <div class="subj-row"><span>${s.days_since>=14?'<span class="subj-flag">⚠️</span> ':''}${esc(s.subject)}</span><span>${s.share}% · ${daysAgo(s.days_since)}</span></div>
+      <div class="subj-bar-wrap"><div class="subj-bar-fill" style="width:${s.share}%;background:${s.days_since>=14?'var(--orange)':'var(--teal)'}"></div></div>`).join('');
+    const stale = m.subjects.find(s=>s.days_since>=14);
+    h += `<div class="ins-block chart-box"><div class="slabel">📚 Materias: última vez que las estudiaste</div>${rows}
+      ${stale ? noteBox(`Hace ${stale.days_since} días que no estudiás <b>${esc(stale.subject)}</b>.`) : ''}</div>`;
+  }
+
+  root.innerHTML = h;
+}
+
 // ── Animaciones y Celebraciones (recuperadas del código 1) ──
 function fireDaily() {
   const colors = ['#ff4444','#ffbb00','#00cc88','#4488ff','#ff44cc','#ffffff'];
@@ -895,7 +1031,12 @@ async function refresh() {
     const dailyPct = pct(myToday, myD.goal.daily_hours);
     const weekPct  = pct(myWeek, myD.goal.weekly_hours);
 
-    document.getElementById('me-today').textContent   = `Hoy: ${fmtHM(myToday)}`;
+    let recHint = '';
+    if(myD.best_day_seconds > 0) {
+      const left = myD.best_day_seconds - myToday;
+      recHint = left > 0 ? ` · te faltan ${fmtHM(left)} para tu mejor día` : ' · 🏆 ¡es tu mejor día!';
+    }
+    document.getElementById('me-today').textContent   = `Hoy: ${fmtHM(myToday)}${recHint}`;
     document.getElementById('me-streak').textContent  = myD.streak>0 ? `🔥 Racha: ${myD.streak} día${myD.streak>1?'s':''}` : '';
     document.getElementById('me-prog-fill').style.width = dailyPct+'%';
     document.getElementById('me-prog-lbl').textContent  = dailyPct+'%';
