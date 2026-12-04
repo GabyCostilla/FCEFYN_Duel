@@ -1,8 +1,9 @@
 from flask import Blueprint, request, jsonify, render_template
 from app import db
-from models import User, StudySession, ActiveTimer, Goal, Bet, UserBadge
+from models import User, StudySession, ActiveTimer, Goal, Bet, UserBadge, TimeCapsule
 from datetime import datetime, date, timedelta
 from collections import defaultdict
+import calendar
 
 main = Blueprint('main', __name__)
 
@@ -332,6 +333,158 @@ def get_activity(user_id):
         'time_buckets': buckets,
         'top_bucket': top_bucket
     })
+
+# ── Cápsula del tiempo ─────────────────────────────────
+MONTHS_ES = ['', 'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio',
+             'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre']
+WEEKDAYS_ES = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo']
+
+def _month_bounds(year, month):
+    start = date(year, month, 1)
+    end = date(year + 1, 1, 1) if month == 12 else date(year, month + 1, 1)
+    return start, end
+
+def _build_title(best_streak, longest, top_bucket, total_sessions, change_pct):
+    if longest and longest.duration_seconds >= 4 * 3600:
+        return {'label': 'El Maratonista', 'icon': '🏃'}
+    if best_streak >= 20:
+        return {'label': 'El Imparable', 'icon': '🔥'}
+    if best_streak >= 10:
+        return {'label': 'El Constante', 'icon': '📆'}
+    if top_bucket in ('noche', 'madrugada'):
+        return {'label': 'El Nocturno', 'icon': '🌙'}
+    if change_pct is not None and change_pct >= 50:
+        return {'label': 'El Que Despertó', 'icon': '🚀'}
+    if total_sessions >= 20:
+        return {'label': 'El Incansable', 'icon': '💪'}
+    return {'label': 'El Estudiante', 'icon': '📚'}
+
+def generate_capsule(user_id, year, month):
+    user = User.query.get_or_404(user_id)
+    start, end = _month_bounds(year, month)
+    prev_month = 12 if month == 1 else month - 1
+    prev_year  = year - 1 if month == 1 else year
+    prev_start, prev_end = _month_bounds(prev_year, prev_month)
+
+    completed  = [s for s in user.sessions if s.ended_at]
+    this_month = [s for s in completed if start <= s.started_at.date() < end]
+    prev_month_sessions = [s for s in completed if prev_start <= s.started_at.date() < prev_end]
+
+    total_seconds      = sum(s.duration_seconds for s in this_month)
+    prev_total_seconds = sum(s.duration_seconds for s in prev_month_sessions)
+
+    if prev_total_seconds > 0:
+        change_pct = round((total_seconds - prev_total_seconds) / prev_total_seconds * 100)
+    else:
+        change_pct = None  # no hay mes anterior con datos para comparar
+
+    total_sessions = len(this_month)
+    avg_session_seconds = round(total_seconds / total_sessions) if total_sessions else 0
+
+    # racha más larga dentro del mes (días consecutivos con al menos una sesión)
+    study_days = sorted({s.started_at.date() for s in this_month})
+    best_streak, run, prev_day = 0, 0, None
+    for d in study_days:
+        run = run + 1 if prev_day and (d - prev_day).days == 1 else 1
+        best_streak = max(best_streak, run)
+        prev_day = d
+
+    # día de la semana más productivo
+    weekday_secs = defaultdict(int)
+    for s in this_month:
+        weekday_secs[s.started_at.weekday()] += s.duration_seconds
+    top_weekday = max(weekday_secs, key=weekday_secs.get) if weekday_secs else None
+
+    # franja horaria dominante (misma lógica que /activity)
+    buckets = {'madrugada': 0, 'mañana': 0, 'tarde': 0, 'noche': 0}
+    for s in this_month:
+        local_hour = (s.started_at.hour + LOCAL_UTC_OFFSET_HOURS) % 24
+        buckets[_bucket_for_hour(local_hour)] += s.duration_seconds
+    top_bucket = max(buckets, key=buckets.get) if any(buckets.values()) else None
+
+    # materia top y desglose
+    subj_map = defaultdict(int)
+    for s in this_month:
+        subj_map[s.subject or 'Sin materia'] += s.duration_seconds
+    top_subject = max(subj_map, key=subj_map.get) if subj_map else None
+
+    # sesión más larga del mes
+    longest = max(this_month, key=lambda s: s.duration_seconds, default=None)
+
+    # logros ganados en el mes
+    month_badges = [
+        {'key': b.badge_key, **BADGES.get(b.badge_key, {})}
+        for b in UserBadge.query.filter_by(user_id=user_id)
+                 .filter(UserBadge.earned_at >= start, UserBadge.earned_at < end).all()
+    ]
+
+    # cabeza a cabeza con el rival (asume duelo de 2 jugadores, como el resto de la app)
+    rival = User.query.filter(User.id != user_id).first()
+    rival_seconds = 0
+    if rival:
+        rival_seconds = sum(
+            s.duration_seconds for s in rival.sessions
+            if s.ended_at and start <= s.started_at.date() < end
+        )
+
+    title = _build_title(best_streak, longest, top_bucket, total_sessions, change_pct)
+
+    return {
+        'user_id': user_id,
+        'username': user.username,
+        'year': year,
+        'month': month,
+        'month_name': MONTHS_ES[month],
+        'is_current_month': (year == date.today().year and month == date.today().month),
+        'total_seconds': total_seconds,
+        'prev_total_seconds': prev_total_seconds,
+        'change_pct': change_pct,
+        'total_sessions': total_sessions,
+        'avg_session_seconds': avg_session_seconds,
+        'best_streak': best_streak,
+        'top_weekday_label': WEEKDAYS_ES[top_weekday] if top_weekday is not None else None,
+        'top_bucket': top_bucket,
+        'time_buckets': buckets,
+        'top_subject': top_subject,
+        'subjects': [{'subject': k, 'seconds': v}
+                     for k, v in sorted(subj_map.items(), key=lambda x: -x[1])][:5],
+        'longest_session': {
+            'seconds': longest.duration_seconds,
+            'date': longest.started_at.strftime('%d/%m/%Y'),
+            'subject': longest.subject or '—',
+        } if longest else None,
+        'badges_earned': month_badges,
+        'rival_username': rival.username if rival else None,
+        'rival_seconds': rival_seconds,
+        'won_month': (total_seconds > rival_seconds) if rival else None,
+        'title': title,
+    }
+
+@main.route('/capsule/<int:user_id>/<int:year>/<int:month>')
+def get_capsule(user_id, year, month):
+    today = date.today()
+    is_current = (year == today.year and month == today.month)
+
+    # el mes en curso nunca se cachea: sigue cambiando hasta que cierre
+    if not is_current:
+        existing = TimeCapsule.query.filter_by(user_id=user_id, year=year, month=month).first()
+        if existing:
+            return jsonify(existing.data_json)
+
+    data = generate_capsule(user_id, year, month)
+
+    if not is_current:
+        db.session.add(TimeCapsule(user_id=user_id, year=year, month=month, data_json=data))
+        db.session.commit()
+
+    return jsonify(data)
+
+@main.route('/capsule/<int:user_id>/available')
+def get_available_capsules(user_id):
+    user = User.query.get_or_404(user_id)
+    completed = [s for s in user.sessions if s.ended_at]
+    months = sorted({(s.started_at.year, s.started_at.month) for s in completed}, reverse=True)
+    return jsonify([{'year': y, 'month': m, 'month_name': MONTHS_ES[m]} for y, m in months])
 
 @main.route('/health')
 def health():

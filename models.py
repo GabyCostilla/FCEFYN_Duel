@@ -51,3 +51,13 @@ class UserBadge(db.Model):
     badge_key  = db.Column(db.String(50), nullable=False)
     earned_at  = db.Column(db.DateTime, default=datetime.utcnow)
     __table_args__ = (db.UniqueConstraint('user_id', 'badge_key'),)
+
+class TimeCapsule(db.Model):
+    __tablename__ = 'time_capsules'
+    id           = db.Column(db.Integer, primary_key=True)
+    user_id      = db.Column(db.Integer, db.ForeignKey('users.id'), nullable=False)
+    year         = db.Column(db.Integer, nullable=False)
+    month        = db.Column(db.Integer, nullable=False)
+    data_json    = db.Column(db.JSON, nullable=False)
+    generated_at = db.Column(db.DateTime, default=datetime.utcnow)
+    __table_args__ = (db.UniqueConstraint('user_id', 'year', 'month'),)
