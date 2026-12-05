@@ -952,7 +952,7 @@ async function loadInsights() {
   const root = document.getElementById('insights-root');
   const m = d.me;
   if(!m) { root.innerHTML = '<div class="capsule-empty">Necesitás al menos una sesión terminada para ver tus insights 🧠</div>'; return; }
-  let h = '';
+  let h = gradBlock(d) + perspectiveBlock(m);
 
   // Marcador histórico
   if(d.scoreboard && d.rival) {
@@ -1048,7 +1048,98 @@ async function loadInsights() {
       ${stale ? noteBox(`Hace ${stale.days_since} días que no estudiás <b>${esc(stale.subject)}</b>.`) : ''}</div>`;
   }
 
+  h += shareBlock();
   root.innerHTML = h;
+  initShare();
+  if(gradState) renderGrad();
+}
+
+
+
+// ── ¿Cuándo me recibo? ──
+let gradState = null;
+function gradProject(remaining, hps, weekly) {
+  if(remaining <= 0) return {done: true};
+  if(!(weekly > 0)) return {none: true};
+  const weeks = remaining * hps / weekly;
+  if(weeks > 52 * 15) return {far: true, weeks};
+  return {date: new Date(Date.now() + weeks * 7 * 86400000), weeks};
+}
+function fmtSpan(weeks) {
+  const months = Math.round(weeks / 4.345);
+  if(months < 1) return 'menos de un mes';
+  const y = Math.floor(months / 12), m = months % 12;
+  return [y ? `${y} año${y > 1 ? 's' : ''}` : '', m ? `${m} mes${m === 1 ? '' : 'es'}` : ''].filter(Boolean).join(' y ');
+}
+function gradText(r) {
+  if(r.done) return '🎉 ¡Ya terminaste!';
+  if(r.none) return 'Registrá horas para proyectarlo';
+  if(r.far)  return 'Más de 15 años 😅';
+  return `<b>${r.date.toLocaleDateString('es-AR', {month: 'long', year: 'numeric'})}</b> · en ${fmtSpan(r.weeks)}`;
+}
+function gradBlock(d) {
+  const g = d.grad && d.grad.me;
+  if(!g || !g.has_plan) { gradState = null;
+    return `<div class="ins-block"><div class="slabel">🎓 ¿Cuándo me recibo?</div>${noteBox('Cargá tu plan de estudios en tu perfil (tocá tu nombre) y la app te proyecta la fecha de egreso.')}</div>`; }
+  gradState = {me: g, rival: d.grad.rival, rivalName: d.rival ? d.rival.username : null, hps: g.hps};
+  return `<div class="ins-block"><div class="slabel">🎓 ¿Cuándo me recibo?</div>
+    <div class="stats-grid">
+      ${statBox(`${g.approved}/${g.total}`, 'Materias aprobadas', 'p')}
+      ${statBox(g.remaining, 'Te faltan')}
+      ${statBox(g.weekly_hours + ' h', 'Tu ritmo semanal', 't')}
+    </div>
+    <div class="form-row" style="margin:.8rem 0 .2rem;align-items:center">
+      <label style="margin:0;flex:2;font-size:.8rem;color:var(--muted)">Horas de estudio por materia</label>
+      <input type="number" id="grad-hps" min="5" max="400" step="5" value="${g.hps}" oninput="gradHps(this.value)" style="flex:1"/>
+    </div>
+    <div class="ins-note" style="margin:0 0 .6rem">${g.hps_basis === 'real'
+      ? 'Valor calculado con las horas que registraste en tus materias aprobadas. Podés ajustarlo.'
+      : 'Estimación por defecto: todavía no hay suficientes materias aprobadas con horas registradas. Ajustala a tu gusto.'}</div>
+    <div id="grad-out"></div>
+    <div class="ins-note" style="margin:.6rem 0 0">Proyección para divertirse: usa tu ritmo de las últimas 8 semanas y no considera turnos de examen ni correlativas.</div></div>`;
+}
+function gradHps(v) { const n = parseFloat(v); if(n > 0) { gradState.hps = n; renderGrad(); } }
+function renderGrad() {
+  const s = gradState, g = s.me, out = document.getElementById('grad-out');
+  if(!out) return;
+  const rows = [['📈 A tu ritmo actual', g.weekly_hours], ['🚀 Con 5 horas más por semana', g.weekly_hours + 5],
+                ['🔥 Al ritmo de tus mejores semanas', g.best_weeks_hours]];
+  let h = rows.map(([lbl, wk]) => noteBox(`${lbl}: ${gradText(gradProject(g.remaining, s.hps, wk))}`)).join('');
+  const r = s.rival;
+  if(r && r.has_plan && s.rivalName) {
+    const mine = gradProject(g.remaining, s.hps, g.weekly_hours), theirs = gradProject(r.remaining, r.hps, r.weekly_hours);
+    if(mine.date && theirs.date) {
+      const diff = theirs.weeks - mine.weeks;
+      h += noteBox(Math.abs(diff) < 2 ? `⚔️ Vos y ${esc(s.rivalName)} se reciben casi a la par.`
+        : diff > 0 ? `⚔️ A este ritmo te recibís unos <b>${fmtSpan(Math.abs(diff))}</b> antes que ${esc(s.rivalName)}.`
+                   : `⚔️ A este ritmo ${esc(s.rivalName)} se recibe unos <b>${fmtSpan(Math.abs(diff))}</b> antes que vos.`);
+    }
+  }
+  out.innerHTML = h;
+}
+
+// ── Tus horas, en perspectiva ──
+function perspectiveBlock(m) {
+  const h = m.total_seconds / 3600, n0 = v => Math.round(v).toLocaleString('es-AR'), n1 = v => v.toLocaleString('es-AR', {maximumFractionDigits: 1});
+  const km = h * 5;
+  const trips = [[36, 'Córdoba → Villa Carlos Paz'], [400, 'Córdoba → Rosario'], [700, 'Córdoba → Buenos Aires'], [1400, 'Córdoba → Buenos Aires, ida y vuelta']];
+  let walk, reached = null;
+  trips.forEach(t => { if(km >= t[0]) reached = t; });
+  const next = trips.find(t => km < t[0]);
+  if(km >= 1400) walk = `🚶 Caminando sin parar ya hiciste unas <b>${n1(km / 700)} veces</b> Córdoba → Buenos Aires.`;
+  else walk = `🚶 Caminando a 5 km/h ya hiciste ${reached ? `el equivalente a <b>${reached[1]}</b>` : 'tus primeros kilómetros'}` +
+              `${next ? `; para llegar a ${next[1].split('→')[1].trim()} te faltan unos ${n0(next[0] - km)} km` : ''}.`;
+  return `<div class="ins-block"><div class="slabel">🤯 Tus horas, en perspectiva</div>
+    <div class="stats-grid">
+      ${statBox(n1(h / 24), 'Días enteros sin parar', 'p')}
+      ${statBox(n0(km) + ' km', 'Caminando', 't')}
+      ${statBox(n0(h / 2), 'Películas de 2 hs')}
+      ${statBox(n0(h / 1.5), 'Partidos de 90 min')}
+      ${statBox(n0(h / 3), 'Termos de mate')}
+      ${statBox(n0(h * 20 / 15), 'Cargas de celular')}
+    </div>
+    ${noteBox(walk)}
+    <div class="ins-note" style="margin:.6rem 0 0">Distancias aproximadas por ruta. Un termo cada 3 hs y un cerebro que gasta unos 20 W frente a una batería de celular de unos 15 Wh. Cuentas del café, no del laboratorio. 😄</div></div>`;
 }
 
 // ── Perfil y plan de estudios ─────────────────────────
@@ -1388,6 +1479,119 @@ function renderSubjects(subjects, containerId) {
     c.appendChild(row);
   });
 }
+
+// ── Insights: compartir cápsula, fecha de egreso y equivalencias ──
+let lastShare = null;
+function shareBlock() {
+  return `<div class="ins-block chart-box"><div class="slabel">📸 Compartir mi cápsula</div>
+    <div class="capsule-picker"><select id="share-month" onchange="drawShareCard()"></select></div>
+    <canvas id="share-canvas" width="1080" height="1920" style="width:100%;max-width:300px;height:auto;border-radius:14px;display:block;margin:0 auto;border:1px solid var(--border)"></canvas>
+    <div class="prof-actions" style="justify-content:center;margin-bottom:.5rem">
+      <button class="btn btn-primary btn-sm" onclick="shareCard()">📤 Compartir</button>
+      <button class="btn btn-secondary btn-sm" onclick="downloadCard()">⬇️ Descargar imagen</button></div>
+    <div class="ins-note" id="share-msg" style="text-align:center;margin:0">Imagen vertical lista para historias o WhatsApp.</div></div>`;
+}
+async function initShare() {
+  const months = await api(`/capsule/${me.id}/available`);
+  const sel = document.getElementById('share-month');
+  if(!sel) return;
+  if(!months.length) {
+    document.getElementById('share-canvas').style.display = 'none';
+    document.getElementById('share-msg').textContent = 'Necesitás sesiones registradas para armar la imagen.';
+    return;
+  }
+  sel.innerHTML = months.map(x => `<option value="${x.year}-${x.month}">${x.month_name} ${x.year}</option>`).join('');
+  drawShareCard();
+}
+function rrect(c, x, y, w, h, r) {
+  c.beginPath(); c.moveTo(x+r, y); c.arcTo(x+w, y, x+w, y+h, r); c.arcTo(x+w, y+h, x, y+h, r);
+  c.arcTo(x, y+h, x, y, r); c.arcTo(x, y, x+w, y, r); c.closePath();
+}
+function fitText(c, text, maxW, size, weight, font) {
+  while(size > 22) { c.font = `${weight} ${size}px ${font}`; if(c.measureText(text).width <= maxW) break; size -= 2; }
+  return size;
+}
+async function drawShareCard() {
+  const sel = document.getElementById('share-month');
+  if(!sel || !sel.value) return;
+  const [y, mo] = sel.value.split('-').map(Number);
+  const d = await api(`/capsule/${me.id}/${y}/${mo}`);
+  lastShare = {y, mo};
+  const cv = document.getElementById('share-canvas'), c = cv.getContext('2d');
+  const W = cv.width, H = cv.height, F = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+  const css = (n, fb) => (getComputedStyle(document.documentElement).getPropertyValue(n) || '').trim() || fb;
+  const bg = css('--bg', '#0f1117'), surf = css('--surface', '#1a1d27'), surf2 = css('--surface2', '#242836'),
+        txt = css('--text', '#ffffff'), muted = css('--muted', '#8b90a0'), accent = css('--teal', '#f59e0b'),
+        purple = css('--purple', '#a78bfa'), green = css('--green', '#4ade80'), red = css('--red', '#f87171');
+
+  const g = c.createLinearGradient(0, 0, 0, H); g.addColorStop(0, surf2); g.addColorStop(0.55, bg); g.addColorStop(1, bg);
+  c.fillStyle = g; c.fillRect(0, 0, W, H);
+  const glow = c.createRadialGradient(W/2, 560, 40, W/2, 560, 620); glow.addColorStop(0, accent); glow.addColorStop(1, 'rgba(0,0,0,0)');
+  c.globalAlpha = 0.16; c.fillStyle = glow; c.fillRect(0, 0, W, H); c.globalAlpha = 1;
+
+  c.textAlign = 'center'; c.textBaseline = 'alphabetic';
+  c.fillStyle = muted; c.font = `700 34px ${F}`; c.fillText('⚔️  FCEFYN DUEL', W/2, 120);
+  c.fillStyle = txt; c.font = `800 74px ${F}`;
+  c.fillText(`${d.month_name} ${d.year}${d.is_current_month ? ' (en curso)' : ''}`, W/2, 235);
+  c.fillStyle = muted; c.font = `500 44px ${F}`; c.fillText(d.username, W/2, 305);
+
+  c.font = `220px ${F}`; c.fillStyle = txt; c.fillText(d.title.icon, W/2, 590);
+  c.fillStyle = accent; c.font = `800 ${fitText(c, d.title.label, 900, 96, 800, F)}px ${F}`; c.fillText(d.title.label, W/2, 730);
+
+  c.fillStyle = purple; c.font = `800 ${fitText(c, fmtHM(d.total_seconds), 900, 170, 800, F)}px ${F}`;
+  c.fillText(fmtHM(d.total_seconds), W/2, 960);
+  c.fillStyle = muted; c.font = `500 40px ${F}`; c.fillText('estudiadas este mes', W/2, 1025);
+  if(d.change_pct !== null) {
+    const up = d.change_pct >= 0; c.fillStyle = up ? green : red; c.font = `700 46px ${F}`;
+    c.fillText(`${up ? '▲' : '▼'} ${Math.abs(d.change_pct)}% vs. el mes anterior`, W/2, 1100);
+  }
+
+  const tiles = [
+    [String(d.total_sessions), 'sesiones'],
+    [`${d.best_streak} día${d.best_streak === 1 ? '' : 's'}`, 'mejor racha'],
+    [d.top_weekday_label || '—', 'día más fuerte'],
+    [d.top_bucket ? TOD_LABELS[d.top_bucket] : '—', 'franja favorita'],
+  ];
+  tiles.forEach((t, i) => {
+    const x = 70 + (i % 2) * 480, yy = 1170 + Math.floor(i / 2) * 190;
+    c.fillStyle = surf; rrect(c, x, yy, 460, 170, 28); c.fill();
+    c.fillStyle = txt; c.font = `800 ${fitText(c, t[0], 400, 58, 800, F)}px ${F}`; c.fillText(t[0], x + 230, yy + 85);
+    c.fillStyle = muted; c.font = `500 30px ${F}`; c.fillText(t[1], x + 230, yy + 135);
+  });
+
+  let line = 1590;
+  if(d.top_subject) {
+    const t = `📖 ${d.top_subject}`; c.fillStyle = txt; c.font = `700 ${fitText(c, t, 940, 46, 700, F)}px ${F}`;
+    c.fillText(t, W/2, line); line += 80;
+  }
+  if(d.rival_username) {
+    const diff = Math.abs(d.total_seconds - d.rival_seconds);
+    const t = diff === 0 ? `🤝 Empate con ${d.rival_username}`
+      : d.won_month ? `🏆 Le gané a ${d.rival_username} por ${fmtHM(diff)}`
+      : `😤 ${d.rival_username} me ganó por ${fmtHM(diff)}`;
+    c.fillStyle = d.won_month ? green : (diff === 0 ? txt : red); c.font = `800 ${fitText(c, t, 940, 50, 800, F)}px ${F}`;
+    c.fillText(t, W/2, line);
+  }
+  c.fillStyle = muted; c.font = `500 30px ${F}`; c.fillText('Cápsula del tiempo · FCEFYN Duel', W/2, 1860);
+}
+function cardBlob() { return new Promise(res => document.getElementById('share-canvas').toBlob(res, 'image/png')); }
+async function downloadCard() {
+  const blob = await cardBlob(); if(!blob) return;
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+  a.download = `capsula-${lastShare ? lastShare.y + '-' + lastShare.mo : 'mes'}.png`; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+async function shareCard() {
+  const blob = await cardBlob(); if(!blob) return;
+  const file = new File([blob], 'capsula.png', {type: 'image/png'});
+  const msg = document.getElementById('share-msg');
+  if(navigator.canShare && navigator.canShare({files: [file]})) {
+    try { await navigator.share({files: [file], title: 'Mi cápsula del tiempo', text: 'Mi mes en FCEFYN Duel'}); } catch(e) { /* canceló */ }
+  } else {
+    await downloadCard(); msg.textContent = 'Tu navegador no permite compartir directo, así que descargué la imagen.';
+  }
+}
+
 </script>
 </body>
 </html>

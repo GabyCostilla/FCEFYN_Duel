@@ -4,6 +4,7 @@ from models import User, StudySession, ActiveTimer, Goal, Bet, UserBadge, TimeCa
 from datetime import datetime, date, timedelta
 from collections import defaultdict
 import calendar
+from titles import TITLE_RULES, DEFAULT_TITLE
 import re
 import unicodedata
 
@@ -376,20 +377,15 @@ def _month_bounds(year, month):
     end = date(year + 1, 1, 1) if month == 12 else date(year, month + 1, 1)
     return start, end
 
-def _build_title(best_streak, longest, top_bucket, total_sessions, change_pct):
-    if longest and longest.duration_seconds >= 4 * 3600:
-        return {'label': 'El Maratonista', 'icon': '🏃'}
-    if best_streak >= 20:
-        return {'label': 'El Imparable', 'icon': '🔥'}
-    if best_streak >= 10:
-        return {'label': 'El Constante', 'icon': '📆'}
-    if top_bucket in ('noche', 'madrugada'):
-        return {'label': 'El Nocturno', 'icon': '🌙'}
-    if change_pct is not None and change_pct >= 50:
-        return {'label': 'El Que Despertó', 'icon': '🚀'}
-    if total_sessions >= 20:
-        return {'label': 'El Incansable', 'icon': '💪'}
-    return {'label': 'El Estudiante', 'icon': '📚'}
+def _build_title(ctx):
+    """Devuelve el primer título de titles.py cuya condición se cumple."""
+    for label, icon, cond in TITLE_RULES:
+        try:
+            if cond(ctx):
+                return {'label': label, 'icon': icon}
+        except Exception:
+            continue  # una regla con error no tumba la cápsula
+    return {'label': DEFAULT_TITLE[0], 'icon': DEFAULT_TITLE[1]}
 
 def generate_capsule(user_id, year, month):
     user = User.query.get_or_404(user_id)
@@ -459,7 +455,33 @@ def generate_capsule(user_id, year, month):
             if s.ended_at and start <= s.started_at.date() < end
         )
 
-    title = _build_title(best_streak, longest, top_bucket, total_sessions, change_pct)
+    n_total = total_seconds or 1
+    lh = lambda x: (x.started_at.hour + LOCAL_UTC_OFFSET_HOURS) % 24
+    ctx = {
+        'is_current_month': (year == date.today().year and month == date.today().month),
+        'total_hours': total_seconds / 3600,
+        'prev_hours': prev_total_seconds / 3600,
+        'change_pct': change_pct,
+        'sessions': total_sessions,
+        'avg_session_min': avg_session_seconds / 60,
+        'longest_hours': (longest.duration_seconds / 3600) if longest else 0,
+        'best_streak': best_streak,
+        'days_studied': len(study_days),
+        'days_in_month': calendar.monthrange(year, month)[1],
+        'top_bucket': top_bucket,
+        'bucket_share': {k: v / n_total for k, v in buckets.items()},
+        'top_weekday': top_weekday,
+        'weekend_share': (weekday_secs.get(5, 0) + weekday_secs.get(6, 0)) / n_total,
+        'subjects_count': len([k for k in subj_map if k != 'Sin materia']),
+        'top_subject_share': (max(subj_map.values()) / n_total) if subj_map else 0,
+        'badges_count': len(month_badges),
+        'early_sessions': sum(1 for x in this_month if 4 <= lh(x) < 7),
+        'night_sessions': sum(1 for x in this_month if lh(x) >= 22 or lh(x) < 4),
+        'rival_hours': (rival_seconds / 3600) if rival else None,
+        'diff_vs_rival_hours': ((total_seconds - rival_seconds) / 3600) if rival else None,
+        'won_month': (total_seconds > rival_seconds) if rival else None,
+    }
+    title = _build_title(ctx)
 
     return {
         'user_id': user_id,
@@ -672,7 +694,8 @@ def _user_insights(user):
           'days_since': (today - v['last']).days} for k, v in subj.items()],
         key=lambda x: -x['days_since'])[:8]
 
-    return {'focus': focus, 'records': records, 'week_matrix': matrix,
+    return {'total_seconds': sum(x.duration_seconds for x in completed),
+            'focus': focus, 'records': records, 'week_matrix': matrix,
             'top_cell': top_cell, 'early_effect': early_effect, 'lengths': lengths,
             'streak_breaks': streak_breaks, 'goals': goals, 'subjects': subjects}
 
@@ -727,11 +750,45 @@ def _together(me, rival):
     return {'total_seconds': _overlap_seconds(a, b),
             'last_30d_seconds': _overlap_seconds(a30, b30)}
 
+DEFAULT_HOURS_PER_SUBJECT = 80
+
+def _grad_inputs(user):
+    """Datos para proyectar la fecha de egreso. La cuenta final se hace en el frontend,
+    así la persona puede ajustar las horas por materia y ver el resultado al instante."""
+    completed = [x for x in user.sessions if x.ended_at]
+    plan = _plan_for(user.id, completed)
+    subs = plan['subjects']
+    if not subs:
+        return {'has_plan': False}
+    approved = [x for x in subs if x['status'] == 'approved']
+    now = datetime.utcnow()
+    weekly = best = 0.0
+    if completed:
+        first = min(x.started_at for x in completed)
+        span_days = max(7, min(56, (now - first).days + 1))
+        recent = sum(x.duration_seconds for x in completed if x.started_at >= now - timedelta(days=56))
+        weekly = recent / 3600 / (span_days / 7)
+        week_map = defaultdict(int)
+        for d, secs in _day_totals(completed).items():
+            week_map[_monday(d)] += secs
+        top = sorted(week_map.values(), reverse=True)[:3]
+        best = sum(top) / len(top) / 3600
+    with_hours = [x['seconds'] for x in approved if x['seconds'] >= 3600]
+    if len(with_hours) >= 2:
+        hps, basis = round(sum(with_hours) / len(with_hours) / 3600), 'real'
+    else:
+        hps, basis = DEFAULT_HOURS_PER_SUBJECT, 'default'
+    return {'has_plan': True, 'total': len(subs), 'approved': len(approved),
+            'remaining': len(subs) - len(approved),
+            'weekly_hours': round(weekly, 1), 'best_weeks_hours': round(best, 1),
+            'hps': max(hps, 1), 'hps_basis': basis}
+
 @main.route('/insights/<int:user_id>')
 def get_insights(user_id):
     user = User.query.get_or_404(user_id)
     rival = User.query.filter(User.id != user_id).first()
-    payload = {'me': _user_insights(user), 'rival': None}
+    payload = {'me': _user_insights(user), 'rival': None,
+               'grad': {'me': _grad_inputs(user), 'rival': _grad_inputs(rival) if rival else None}}
     if rival:
         payload['rival'] = {'id': rival.id, 'username': rival.username}
         payload['scoreboard'] = _scoreboard(user, rival)
