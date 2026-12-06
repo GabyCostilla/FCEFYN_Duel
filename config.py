@@ -6,7 +6,7 @@ class Config:
     SECRET_KEY = 'studyduel-secret'
     SQLALCHEMY_ENGINE_OPTIONS = {
     'pool_size': 1,
-    'max_overflow': 1,
+    'max_overflow': 0,
     'pool_recycle': 280,
     'pool_pre_ping': True,
     'connect_args': {'ssl': {'ssl_disabled': True}},
